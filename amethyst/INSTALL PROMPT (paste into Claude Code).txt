@@ -1,0 +1,18 @@
+Copy everything between the two lines and paste it into Claude Code.
+------------------------------------------------------------
+Install the free "Amethyst" Claude Code skill for me. It turns my voice (a talking video, a voice note or just a topic) into a vertical short made of lavender motion posters: every line gets its own poster with a huge italic violet word, glass 3D objects in violet that rise in and turn, a violet stage, a row of people with one in violet, a crowd walking into the distance, and soft white flashes between the posters. No face needed (it can put me in it too if I ask). It runs on my computer for free.
+
+1. FIND IT. I downloaded it from Skool / Google Drive. Look in my Downloads folder first, then my Desktop, for anything named like "amethyst-skill" (a .zip or a folder). If it's a zip, unzip it into a new temporary folder. Find the folder amethyst whose SKILL.md starts with "name: amethyst". If you can't find it, ask me where it is.
+
+2. INSTALL IT to ~/.claude/skills/amethyst/ (on Windows: C:\Users\<me>\.claude\skills\amethyst\). If that folder already exists, move the old one OUT of the skills folder first, to ~/.claude/skill-backups/amethyst-<today's date> (a copy left inside ~/.claude/skills/ loads as a second skill). Copy the whole folder: SKILL.md, README.md, LICENSE, scripts/, template/, art/, assets/, reference/ and examples/.
+
+3. SET IT UP: run  node ~/.claude/skills/amethyst/scripts/amethyst.mjs setup  (on Windows put the path in quotes and use $HOME instead of ~ in PowerShell) and keep going until it prints "All set". It makes its own private Python in ~/.amethyst and downloads the free tools it needs (the speech model, the cut-out models and the renderer), about 2 GB the first time. If it says something is MISSING (ffmpeg, Node or Python), tell me the one command it prints (Windows: winget install Gyan.FFmpeg OpenJS.NodeJS.LTS Python.Python.3.12, Mac: brew install ffmpeg node python@3.12) and run it only after I say yes. On Windows, open a new terminal after installing, then run setup again.
+
+4. TEST IT: run  node ~/.claude/skills/amethyst/scripts/amethyst.mjs selftest  (3 to 10 minutes). It should print SELFTEST OK. If a step fails on my computer, read the error, fix it and run it again. Run one heavy job at a time (setup, selftest, renders) so my computer stays usable.
+
+5. TELL ME in plain words what you installed and where. Then tell me to start a NEW session so the skill loads, and to say:
+"make me an Amethyst short from this video: <my video file>"
+and that I can add which part to use, or let you pick the best 20 to 50 seconds, "use <my music file> as the music" if I want my own music, and "with my face" if I want to be in it. No video? I can give you a voice note or just a topic.
+
+Rules: don't change anything outside ~/.claude/skills/amethyst, ~/.claude/skill-backups and ~/.amethyst (except installing the free tools step 3 needs, after I say yes). Never post, send, publish or upload anything during setup.
+------------------------------------------------------------

@@ -1,0 +1,18 @@
+Copy everything between the two lines and paste it into Claude Code.
+------------------------------------------------------------
+Install the free "Eclipse" Claude Code skill for me. It turns a video of me talking into a vertical short made of moving black, white and red posters: I talk in my real colour with big red discs, watches and light bulbs behind my head, every other phrase gets its own poster, and it ends on a red eclipse. It runs on my computer for free.
+
+1. FIND IT. I downloaded it from Skool / Google Drive. Look in my Downloads folder first, then my Desktop, for anything named like "eclipse-skill" (a .zip or a folder). If it's a zip, unzip it into a new temporary folder. Find the folder eclipse whose SKILL.md starts with "name: eclipse". If you can't find it, ask me where it is.
+
+2. INSTALL IT to ~/.claude/skills/eclipse/ (on Windows: C:\Users\<me>\.claude\skills\eclipse\). If that folder already exists, move the old one OUT of the skills folder first, to ~/.claude/skill-backups/eclipse-<today's date> (a copy left inside ~/.claude/skills/ loads as a second skill). Copy the whole folder: SKILL.md, README.md, LICENSE, scripts/, template/, art/, assets/, reference/ and examples/.
+
+3. SET IT UP: run  node ~/.claude/skills/eclipse/scripts/eclipse.mjs setup  (on Windows put the path in quotes and use $HOME instead of ~ in PowerShell) and keep going until it prints "All set". It makes its own private Python in ~/.eclipse and downloads the free tools it needs (the speech model, two cut-out models and the renderer), about 2 GB the first time. If it says something is MISSING (ffmpeg, Node or Python), tell me the one command it prints (Windows: winget install Gyan.FFmpeg OpenJS.NodeJS.LTS Python.Python.3.12, Mac: brew install ffmpeg node python@3.12) and run it only after I say yes. On Windows, open a new terminal after installing, then run setup again.
+
+4. TEST IT: run  node ~/.claude/skills/eclipse/scripts/eclipse.mjs selftest  (2 to 10 minutes). It should print SELFTEST OK. If a step fails on my computer, read the error, fix it and run it again.
+
+5. TELL ME in plain words what you installed and where. Then tell me to start a NEW session so the skill loads, and to say:
+"make me an Eclipse short from this video: <my video file>"
+and that I can add which part to use, or let you pick the best 20 to 50 seconds, and "use <my music file> as the music" if I want my own music. No video? I can give you a voice note or just a topic.
+
+Rules: don't change anything outside ~/.claude/skills/eclipse, ~/.claude/skill-backups and ~/.eclipse (except installing the free tools step 3 needs, after I say yes). Never post, send, publish or upload anything during setup.
+------------------------------------------------------------

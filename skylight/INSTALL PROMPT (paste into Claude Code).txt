@@ -1,0 +1,16 @@
+Copy everything between the two lines and paste it into Claude Code.
+------------------------------------------------------------
+Install the free "Skylight" Claude Code skill for me. It turns a long podcast into a premium 9:16 clip: thin captions with one bold word, clean white animations, B-roll with arrows, and objects floating in the sky. It all runs on my computer for free.
+
+1. FIND IT. I downloaded it from Skool / Google Drive. Look in ~/Downloads first, then ~/Desktop, for anything named like "skylight-skill" (a .zip or a folder). If it's a zip, unzip it into a new temporary folder. Find the folder skylight whose SKILL.md starts with "name: skylight". If you can't find it, ask me where it is.
+
+2. INSTALL IT to ~/.claude/skills/skylight/ (on Windows: C:\Users\<me>\.claude\skills\skylight\). If that folder already exists, rename the old one to skylight.backup-<today's date> first. Copy the whole folder: SKILL.md, README.md, LICENSE, scripts/, reference/, assets/, sfx/ and examples/.
+
+3. SET IT UP: run  node ~/.claude/skills/skylight/scripts/pc.mjs setup  and keep going until it prints "All set". It makes its own private Python and downloads the free tools it needs (yt-dlp, the HyperFrames renderer), about 1 GB the first time. If it says something is MISSING (ffmpeg, Node or Python), tell me the one command it prints (Mac: brew install ffmpeg node, Windows: winget install Gyan.FFmpeg OpenJS.NodeJS Python.Python.3.12) and run it only after I say yes. Then run setup again.
+
+4. TELL ME in plain words what you installed and where. Then tell me to start a NEW session so the skill loads, and to say:
+"make me a Skylight clip from this podcast: <YouTube link or video file>"
+and, if I want music under the voice, to add "use <my music file> as the music".
+
+Rules: don't change anything outside ~/.claude/skills/skylight and ~/.cache/skylight (except installing the free tools step 3 needs, after I say yes). Never post, send, publish or upload anything during setup.
+------------------------------------------------------------
