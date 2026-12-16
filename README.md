@@ -1,2 +1,391 @@
-# content-engine
-Complete AI Content engine (finding outlier videos and recreating using your brand kit and available clips)
+# AI Content Engine
+
+A standalone platform to turn raw footage into finished short-form content.
+
+It will let you upload and sync footage, transcribe and index it, research outlier
+videos, analyze a reference edit into a structured blueprint, recreate that
+editing structure with your own footage, apply a Brand Kit, and render the result
+with FFmpeg. No external video editor is required.
+
+**Status: Phases 1-7 are complete and verified live against a hosted Supabase
+project.** Uploads, transcription, scene cuts, Gemini descriptions/tags,
+semantic search and Google Drive OAuth + folder sync run end to end. Phase 3
+adds long-form clip suggestions (Gemini), FFmpeg clip extraction and the
+Repurpose page. Phase 4 adds reference video analysis: hard cuts, measured
+framing/motion/palette/audio, Gemini vision reading of on-screen text and shot
+roles, and a versioned editing blueprint on the References page. Phase 5 adds
+the recreation engine: content drafts from an analyzed reference, text + visual
+footage matching per blueprint shot, a standard JSON timeline with manual clip
+picks, and FFmpeg preview/final renders on the Content studio. Phase 6 adds
+YouTube creator research: synced channels and public metrics, outlier scores
+relative to the creator median, video URL import, a Saved collection for
+outliers and blueprints, and the saved-blueprint -> content draft and YouTube
+reference flows. Phase 7 adds the Brand Kit editor (colors, bundled fonts,
+caption style, logo, watermark, intro/outro, default format, editing style)
+and the Production Studio (clip trims, volume, cut/fade transitions, caption
+text and style edits). The default Brand Kit applies to new content drafts, and
+FFmpeg renders burn ASS captions, logo/watermark overlays, fade transitions and
+intro/outro videos into preview and final MP4 files. Real YouTube research
+waits for `YOUTUBE_API_KEY`.
+
+## Stack
+
+| Layer | Technology |
+| --- | --- |
+| Frontend | Next.js 16, React 19, TypeScript, Tailwind CSS 4, shadcn/ui (`frontend/`) |
+| Backend | Python 3.12, FastAPI, Pydantic v2, psycopg 3 (`backend/`) |
+| Database | Supabase PostgreSQL, Supabase Auth, pgvector |
+| Storage | Supabase Storage (private bucket, signed URLs); Cloudflare R2 adapter planned |
+| Worker | Python worker + FFmpeg, ffprobe, PySceneDetect, OpenCV, faster-whisper, fastembed (ONNX), numpy audio analysis |
+| Queue | Postgres `processing_jobs` with `FOR UPDATE SKIP LOCKED` and lease/backoff; Redis wake-up planned |
+| AI | fastembed `all-MiniLM-L6-v2` + CLIP (local); Google Gemini for descriptions/tags, clip suggestions and reference analysis (needs key) |
+| Integrations | Google Drive OAuth (interface, needs OAuth client) |
+| Deployment (planned) | Vercel (frontend), separate Python API + worker host |
+
+## Repository layout
+
+```
+frontend/                       Next.js app (dashboard, auth, footage UI, typed API client)
+backend/                        FastAPI API + worker
+  app/
+    api/routes/                 health, me, projects, footage, clips, references, recreation, research, saved, brand, jobs, integrations
+    core/                       settings, JWT verification, errors, logging
+    db/                         async pool, SQL repositories
+    schemas/                    Pydantic API contracts
+    services/                   storage, media, transcription, embeddings, gemini, clips, frame_analysis, audio_analysis, references, recreation, brand, studio, research, youtube, google_drive
+    worker/                     runner, handlers, CLI entry (python -m app.worker)
+  tests/                        auth, health, projects, jobs, footage, clips, references, recreation, brand, research, worker pipeline, search, drive
+supabase/
+  migrations/                   Phase 1 schema + Phase 2 footage + Phase 3 clips + Phase 4 reference indexes + Phase 5 recreation indexes + Phase 6 research indexes + Phase 7 brand kit
+  local/bootstrap.sql           plain-Postgres shim for local tests only (never apply to Supabase)
+docs/
+  ARCHITECTURE.md               technical plan, schema, API, workers, timeline, limits
+  PHASE-1.md                    foundation scope, setup and verification
+  PHASE-2.md                    footage library scope, config, verification and limits
+  PHASE-3.md                    long-form clip repurposing scope, config, verification and limits
+  PHASE-4.md                    reference analysis scope, blueprint format, config, verification and limits
+  PHASE-5.md                    recreation engine scope, matching, timeline, render config, verification and limits
+  PHASE-6.md                    research scope, YouTube adapter, outlier scoring, saved items, config, verification and limits
+  PHASE-7.md                    Brand Kit and Production Studio scope, settings, assets, renderer, config, verification and limits
+  screenshots/                  screens from local and hosted verification
+```
+
+## Quick start
+
+### 1. Create a Supabase project and apply the schema
+
+1. Create a project at supabase.com.
+2. Run the migrations in order in the SQL Editor (or with
+   `psql "$DATABASE_URL" -f <file>`):
+   `20261215000001_initial_schema.sql`,
+   `20261215000002_phase2_footage.sql`,
+   `20261215000003_phase3_clips.sql`,
+   `20261216000004_phase4_references.sql`,
+   `20261216000005_phase5_recreation.sql`,
+   `20261216000006_phase6_research.sql`,
+   `20261216000007_phase7_brand_kit.sql`.
+3. Create a **private** Storage bucket named `content-engine`
+   (Storage -> New bucket).
+4. Copy the Project URL, publishable key and secret key from the dashboard
+   (Settings -> API Keys).
+5. Copy the database connection string (Connect -> Session pooler or Direct).
+6. In Authentication -> URL Configuration, set the Site URL to `http://localhost:3000`
+   and add `http://localhost:3000/auth/callback` (and your Vercel URL with
+   `/auth/callback`) to the redirect URLs.
+
+### 2. Configure environment files
+
+```bash
+cp frontend/.env.example frontend/.env.local
+cp backend/.env.example backend/.env
+```
+
+| File | Variable | Purpose |
+| --- | --- | --- |
+| `frontend/.env.local` | `NEXT_PUBLIC_SUPABASE_URL` | Supabase project URL |
+| | `NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY` | Publishable (or legacy anon) key |
+| | `BACKEND_URL` | FastAPI base URL, e.g. `http://localhost:8000` |
+| `backend/.env` | `DATABASE_URL` | Postgres connection string (psycopg) |
+| | `SUPABASE_URL`, `SUPABASE_JWT_SECRET` (optional), `SUPABASE_JWKS_URL` (optional) | Auth token verification |
+| | `SUPABASE_SECRET_KEY`, `SUPABASE_STORAGE_BUCKET` | Server-only storage access (bucket default `content-engine`) |
+| | `FFMPEG_BINARY`, `FFPROBE_BINARY` | FFmpeg and ffprobe executables |
+| | `API_PUBLIC_URL`, `FRONTEND_URL` | Public URLs, used for Drive OAuth redirect and callbacks |
+| | `MODELS_CACHE_DIR` | Optional cache folder for Whisper and fastembed models |
+| | `GEMINI_API_KEY` (optional) | Turns on AI title, description, category and tags, clip suggestions, and reference analysis |
+| | `CLIP_MIN_SECONDS`, `CLIP_MAX_SECONDS`, `MAX_SUGGESTED_CLIPS` (optional) | Clip suggestion length limits (defaults 15 s, 90 s, 8 ideas) |
+| | `REFERENCE_MAX_SECONDS`, `REFERENCE_MAX_SEGMENTS`, `REFERENCE_MAX_AI_FRAMES`, `REFERENCE_CUT_THRESHOLD`, `REFERENCE_MIN_CUT_SECONDS` (optional) | Reference analysis limits (defaults 900 s, 80 shots, 16 frames, threshold 27, shortest shot 0.35 s) |
+| | `MATCH_CANDIDATES`, `MATCH_MIN_SCORE`, `RENDER_MAX_SECONDS`, `RENDER_PREVIEW_MAX_EDGE` (optional) | Recreation limits: saved candidates per shot (8), lowest accepted match score (0.35), render length cap (300 s), preview shorter-side cap (540 px) |
+| | `YOUTUBE_API_KEY`, `YOUTUBE_API_BASE_URL` (optional) | Turns on YouTube research (YouTube Data API v3, key sent in `X-Goog-Api-Key` header); base URL override defaults to `https://www.googleapis.com/youtube/v3` |
+| | `RESEARCH_MAX_VIDEOS`, `RESEARCH_WINDOW_VIDEOS`, `RESEARCH_WINDOW_DAYS`, `RESEARCH_MIN_VIDEOS` (optional) | Creator sync and outlier limits (defaults 50 fetched, window 30 videos / 90 days, minimum 5 videos with views) |
+| | `BRAND_FONTS_DIR`, `BRAND_IMAGE_MAX_BYTES`, `BRAND_VIDEO_MAX_BYTES`, `BRAND_INTRO_MAX_SECONDS` (optional) | Brand Kit limits: bundled font folder for FFmpeg subtitles (default `app/assets/fonts`), logo/watermark size (10 MB), intro/outro size (200 MB), intro/outro trim length (15 s) |
+| | `GOOGLE_OAUTH_CLIENT_ID`, `GOOGLE_OAUTH_CLIENT_SECRET`, `INTEGRATION_ENCRYPTION_KEY` (optional) | Turns on Google Drive OAuth and folder sync |
+| | `CORS_ORIGINS`, `ENVIRONMENT`, `LOG_LEVEL` | Runtime mode and log level |
+
+Never put secret keys (`service_role`, Supabase secret key, database password)
+in `NEXT_PUBLIC_*` variables. See `backend/.env.example` for all Phase 2 settings
+and [docs/PHASE-2.md](docs/PHASE-2.md#configuration) for their meaning.
+
+### 3. Run the backend and worker
+
+```bash
+cd backend
+python3 -m venv .venv
+.venv/bin/pip install -e ".[dev,worker]"     # omit ",worker" if you only call the API
+.venv/bin/uvicorn app.main:app --reload --port 8000
+```
+
+In a second terminal, start the worker from `backend/` (it reads `backend/.env`):
+
+```bash
+cd backend
+.venv/bin/python -m app.worker                # --once for one job, --worker-id to name it
+```
+
+Health check: `curl http://localhost:8000/api/v1/health` (includes feature status).
+Interactive API docs: http://localhost:8000/docs.
+
+### 4. Run the frontend
+
+```bash
+cd frontend
+npm install
+npm run dev
+```
+
+Open http://localhost:3000. Without Supabase env values, the login page shows a
+setup screen instead of a form.
+
+## Implemented API
+
+All `/api/v1/*` routes except health need `Authorization: Bearer <Supabase access token>`.
+Errors use the envelope `{"error": {"code", "message", "details?"}}`.
+
+### Foundation (Phase 1)
+
+| Method | Path | Description |
+| --- | --- | --- |
+| GET | `/`, `/health` | Service index and liveness |
+| GET | `/api/v1/health` | Database, auth and feature status |
+| GET | `/api/v1/me` | Current user profile |
+| GET/POST | `/api/v1/projects` | List (`status`, `limit`, `offset`) and create |
+| GET/PATCH/DELETE | `/api/v1/projects/{id}` | Read, update or delete own project |
+
+### Footage library (Phase 2)
+
+| Method | Path | Description |
+| --- | --- | --- |
+| POST | `/api/v1/projects/{id}/uploads` | Create asset + signed upload target |
+| POST | `/api/v1/footage/{id}/complete` | Confirm upload and queue processing |
+| GET | `/api/v1/footage` | List footage with metadata, status and latest job |
+| GET | `/api/v1/footage/search` | Semantic search with filters |
+| GET/PATCH/DELETE | `/api/v1/footage/{id}` | Read, edit metadata or delete clip + files |
+| POST | `/api/v1/footage/{id}/reprocess` | Queue processing again |
+| GET | `/api/v1/footage/{id}/scenes` | Scenes with time ranges |
+| GET | `/api/v1/footage/{id}/transcript` | Transcript text and word-timestamped segments |
+| GET | `/api/v1/footage/{id}/thumbnail` | 307 redirect to signed thumbnail URL |
+| GET | `/api/v1/footage/{id}/proxy` | 307 redirect to signed preview MP4 URL |
+| GET | `/api/v1/jobs`, `/api/v1/jobs/{id}` | List jobs and read one job |
+| POST | `/api/v1/jobs/{id}/retry`, `/api/v1/jobs/{id}/cancel` | Retry failed job, cancel queued job |
+| GET | `/api/v1/integrations` | List integrations (no secrets) |
+| GET | `/api/v1/integrations/google-drive/authorize` | Start Drive OAuth (503 unless configured) |
+| GET | `/api/v1/integrations/google-drive/callback` | OAuth redirect target |
+| DELETE | `/api/v1/integrations/google-drive` | Disconnect Drive |
+| GET | `/api/v1/integrations/google-drive/folders` | Browse Drive folders |
+| GET/POST | `/api/v1/projects/{id}/drive-folders` | List or add Drive folders |
+| POST | `/api/v1/drive-folders/{id}/sync` | Sync again without duplicates |
+| DELETE | `/api/v1/drive-folders/{id}` | Stop syncing a folder |
+
+### Long-form repurposing (Phase 3)
+
+| Method | Path | Description |
+| --- | --- | --- |
+| POST | `/api/v1/footage/{id}/suggest-clips` | Queue Gemini clip suggestions for a ready, transcribed video |
+| GET | `/api/v1/suggested-clips` | List suggestions (`project_id`, `source_footage_id`, `status`), with latest clip job |
+| POST | `/api/v1/suggested-clips/{id}/approve` | Approve an idea and queue FFmpeg clip extraction into new footage |
+| POST | `/api/v1/suggested-clips/{id}/reject` | Reject an unsaved idea |
+
+### Reference analysis (Phase 4)
+
+| Method | Path | Description |
+| --- | --- | --- |
+| POST | `/api/v1/references/uploads` | Create a reference video + signed upload target |
+| POST | `/api/v1/references/{id}/complete` | Confirm upload; marks the reference ready to analyze |
+| POST | `/api/v1/references/{id}/analyze` | Queue `analyze_reference`; 503 unless Gemini and storage are configured |
+| GET | `/api/v1/references` | List references with latest blueprint brief |
+| GET/DELETE | `/api/v1/references/{id}` | Read one reference or delete it with blueprints and stored files |
+| GET | `/api/v1/references/{id}/blueprint` | Latest blueprint, optionally `?version=N` |
+| PATCH | `/api/v1/blueprints/{id}` | Rename a blueprint or toggle `is_template` |
+| GET | `/api/v1/references/{id}/thumbnail` | 307 redirect to signed thumbnail URL |
+| GET | `/api/v1/references/{id}/proxy` | 307 redirect to signed preview MP4 URL |
+
+### Content recreation (Phase 5)
+
+| Method | Path | Description |
+| --- | --- | --- |
+| POST | `/api/v1/content` | Create a content draft from `project_id` and `reference_video_id` (latest blueprint) |
+| GET | `/api/v1/content` | List content items with latest render |
+| GET/PATCH/DELETE | `/api/v1/content/{id}` | Read, rename (`title`), apply manual clip picks (`selections`), apply/clear a Brand Kit (`brand_kit_id`), apply Production Studio edits (`timeline_edits`: clip trims/volume/transitions, captions, caption style), or delete content with renders and stored files |
+| POST | `/api/v1/content/{id}/match` | Queue `match_footage` for every blueprint shot |
+| POST | `/api/v1/content/{id}/render` | Queue `render_video` with `{preview: bool}` |
+| GET | `/api/v1/content/{id}/renders` | List renders for a content item |
+| POST | `/api/v1/renders/{id}/retry` | Queue a failed render again |
+| GET | `/api/v1/renders/{id}/video` | 307 redirect to signed render MP4 URL |
+| GET | `/api/v1/renders/{id}/thumbnail` | 307 redirect to signed render thumbnail URL |
+
+### Research and Saved (Phase 6)
+
+| Method | Path | Description |
+| --- | --- | --- |
+| GET | `/api/v1/research/creators` | List tracked creators with latest sync job and video count |
+| POST | `/api/v1/research/creators` | Add a YouTube creator by handle, channel URL or search name; queues `sync_creator` (503 unless `YOUTUBE_API_KEY` is set) |
+| POST | `/api/v1/research/creators/{id}/sync` | Queue a creator sync again |
+| DELETE | `/api/v1/research/creators/{id}` | Delete creator, its videos and saved outlier items |
+| GET | `/api/v1/research/videos` | List research videos with outlier labels and saved flag (`sort=outlier\|views\|date`) plus stats |
+| POST | `/api/v1/research/videos/import` | Import one public YouTube video by URL |
+| POST | `/api/v1/research/videos/{id}/reference` | Save a research video as a YouTube reference link (idempotent; analysis needs an uploaded file) |
+| GET | `/api/v1/saved` | List saved items (`project_id`, `item_type`) |
+| POST | `/api/v1/saved` | Save an outlier video, blueprint, template, reference or content idea |
+| DELETE | `/api/v1/saved/{id}` | Remove a saved item (source stays) |
+
+### Brand Kit and Production Studio (Phase 7)
+
+| Method | Path | Description |
+| --- | --- | --- |
+| GET/POST | `/api/v1/brand-kits` | List own kits with assets; create a kit (first kit becomes default) |
+| GET/PATCH/DELETE | `/api/v1/brand-kits/{id}` | Read, update settings/slots/is_default, or delete kit with assets and stored files |
+| GET/POST | `/api/v1/brand-kits/{id}/assets` | List files; create an asset record + signed upload URL (`kind`: logo, watermark, intro, outro) |
+| POST | `/api/v1/brand-kits/{id}/assets/{asset_id}/complete` | Confirm upload after storage check |
+| DELETE | `/api/v1/brand-kits/{id}/assets/{asset_id}` | Delete asset, stored file and clear kit references |
+| GET | `/api/v1/brand-assets/{asset_id}/file` | 307 redirect to a short-lived signed brand asset URL |
+
+`POST /api/v1/content` accepts optional `brand_kit_id` and uses the default kit
+when omitted. `PATCH /api/v1/content/{id}` accepts `brand_kit_id` or
+`timeline_edits` (`clip_edits`, `captions`, `caption_style`); they cannot be
+combined with each other or with `selections`.
+
+The dashboard serves footage, reference and render thumbnails and previews through
+authenticated Next.js routes: `GET /api/footage/{id}/thumbnail`,
+`GET /api/footage/{id}/proxy`, `GET /api/references/{id}/thumbnail`,
+`GET /api/references/{id}/proxy`, `GET /api/renders/{id}/video`,
+`GET /api/renders/{id}/thumbnail` and `GET /api/brand-assets/{id}`.
+Research thumbnails and avatars load from public YouTube image URLs.
+
+## Checks
+
+```bash
+# Frontend
+cd frontend && npx tsc --noEmit && npx eslint src && npm run build
+
+# Backend (needs a Postgres database with all migrations applied)
+cd backend
+TEST_DATABASE_URL="postgresql://postgres:<password>@<host>:5432/postgres" \
+  .venv/bin/python -m pytest -q
+```
+
+Last results in this workspace: backend 54 passed; frontend typecheck, lint and
+production build passed; live API + worker pipeline and browser E2E passed against
+the hosted Supabase project (including real Gemini clip suggestions and vision
+reference analysis, FFmpeg clip extraction, blueprint versioning and rename,
+Phase 5 footage matching with real embeddings and FFmpeg preview/final renders,
+Phase 6 research/saved flows against a local YouTube-API-compatible mock
+server, and Phase 7 Brand Kit uploads, studio edits and branded renders with
+burned captions, logo/watermark overlays, fade transitions and intro/outro).
+Details are in [docs/PHASE-7.md](docs/PHASE-7.md#verification).
+
+## Documentation
+
+- [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) - phased plan, database schema, API
+  architecture, background workflows, editing timeline JSON, limitations and the
+  simplest implementation choices.
+- [docs/PHASE-1.md](docs/PHASE-1.md) - Phase 1 scope, setup, verification results.
+- [docs/PHASE-2.md](docs/PHASE-2.md) - Phase 2 scope, worker pipeline, storage/queue
+  choices, configuration, verification results and limits.
+- [docs/PHASE-3.md](docs/PHASE-3.md) - Phase 3 long-form repurposing scope,
+  clip jobs, configuration, verification results and limits.
+- [docs/PHASE-4.md](docs/PHASE-4.md) - Phase 4 reference analysis scope, worker
+  pipeline, blueprint document, configuration, verification results and limits.
+- [docs/PHASE-5.md](docs/PHASE-5.md) - Phase 5 recreation engine scope, matching,
+  timeline builder, render pipeline, API, configuration, verification results and limits.
+- [docs/PHASE-6.md](docs/PHASE-6.md) - Phase 6 research scope, YouTube adapter,
+  outlier scoring, saved items, API, configuration, verification results and limits.
+- [docs/PHASE-7.md](docs/PHASE-7.md) - Phase 7 Brand Kit and Production Studio
+  scope, settings sections, assets, renderer, API, configuration, verification
+  results and limits.
+
+## Phase roadmap
+
+| Phase | Scope | Status |
+| --- | --- | --- |
+| 1 | Foundation: init, dashboard, navigation, schema, auth, backend architecture | Complete (hosted + local verification) |
+| 2 | Footage Library: uploads, Drive sync, metadata, transcription, categorization, search | Complete (hosted + local verification, including live Gemini and Drive sync) |
+| 3 | Long-form repurposing: transcription, segments, clip extraction, saving clips | Complete (hosted + local verification, including live Gemini and browser E2E) |
+| 4 | Reference analysis: frames, cuts, captions, structured editing blueprint | Complete (hosted + local verification, including real Gemini vision and browser E2E) |
+| 5 | Recreation engine: footage matching, timeline generation, FFmpeg rendering, preview (Brand Kit styling moves to Phase 7) | Complete (hosted + local verification, including real embeddings, FFmpeg renders and browser E2E) |
+| 6 | Research: YouTube, creator tracking, outliers, saved references, recreate flow | Complete (hosted + local verification with a local YouTube API-compatible mock; real YouTube needs `YOUTUBE_API_KEY`) |
+| 7 | Production Studio and Brand Kit: timeline edits, captions, transitions, brand overlays, export | Complete (hosted + local verification, including real storage uploads, studio edits, FFmpeg branded renders and browser E2E) |
+| 8 | Insights and automation: performance tracking, publishing, comments | Planned |
+
+## Current verification limits
+
+Phase 2 is verified against the hosted Supabase project `ai-content-engine`
+(region `us-east-2`) with a local backend, local worker and local FFmpeg: uploads
+to private Supabase Storage, ingest, proxy/thumbnail generation, scene detection,
+faster-whisper transcription, Gemini descriptions/tags, fastembed indexing,
+semantic search, preview streaming with Range, reprocess/delete, the Footage UI,
+Google Drive OAuth, folder browse and folder sync with real Drive videos (11-file
+folder imported and processed in a temporary project, then cleaned up). Email
+confirmation is still turned off for this review; turn it on and configure SMTP
+before production.
+
+Remaining environment notes: Google Drive runs through the preview callback route
+with the OAuth app in Testing mode (refresh tokens expire after 7 days unless the
+app is Internal or published); the preview hostname is temporary and must be
+replaced by the real domain for deployment. Cloudflare R2 is not enabled on the
+connected account, so Supabase Storage is the active adapter; Redis is not
+available, so the worker polls Postgres; nothing is deployed outside this workspace
+yet. See [docs/PHASE-2.md](docs/PHASE-2.md#limits) for details.
+
+Phase 4 is verified with the same hosted project and a local worker: a 12 s
+portrait test reference with four shots, burned-in text and speech was uploaded,
+analyzed in 9.3 s with real Gemini vision (all four on-screen texts read with
+colors, positions and roles), re-analyzed to blueprint v2, renamed, previewed and
+deleted through the browser UI. Analysis needs a Gemini key; cut detection uses
+hard cuts only, SFX classification is not implemented (`sfx_count` stays 0), and
+face framing is best-effort Haar detection. See
+[docs/PHASE-4.md](docs/PHASE-4.md#limits) for details.
+
+Phase 5 is verified with the same hosted project and a local worker: a 12 s
+reference blueprint was matched against four uploaded own clips; all 4 shots
+matched with real MiniLM + CLIP embeddings, a manual clip swap rebuilt the
+timeline, a preview render produced 540×960 in 3.9 s and a final render produced
+1080×1920 in 7.7 s with clip audio, and the Content studio E2E passed with zero
+console or request errors. Phase 5 renders did not apply Brand Kit, captions,
+overlays or music; Phase 7 now applies the Brand Kit, captions, overlays, fade
+transitions and intro/outro in renders. Background music is still not
+implemented, and the visual lane uses a reference frame because the CLIP text
+model is not installed. See [docs/PHASE-5.md](docs/PHASE-5.md#limits) for
+details.
+
+Phase 6 is verified with the same hosted project and a local worker: creator
+sync, outlier scoring, video URL import, saved items, external YouTube
+references and the saved-blueprint to content draft flow ran end to end, and the
+Research/Saved browser E2E passed 14 steps with zero console or request errors.
+No `YOUTUBE_API_KEY` exists in this workspace, so the YouTube Data API client
+was verified against a local server that implements the same endpoints, header
+auth and payloads; add `YOUTUBE_API_KEY` to `backend/.env` (or Freebuff
+secrets) and restart the API and worker for real YouTube channels. Instagram
+and TikTok discovery stay unsupported, and research videos are link-only
+because YouTube does not provide downloads. See
+[docs/PHASE-6.md](docs/PHASE-6.md#limits) for details.
+
+Phase 7 is verified with the same hosted project and a local worker: a default
+Brand Kit with uploaded logo, watermark, intro and outro was auto-applied to a
+new content draft, 4 of 4 shots matched, studio trims/captions/style edits saved
+(duration 12.0 s -> 10.4 s), and a preview render produced 540x960 in 12.6 s
+with 2 burned captions, 2 overlays, a 1.2 s intro and a 1.0 s outro; the brand
+frame showed the logo, watermark and highlighted caption. The Brand Kit and
+Studio E2E passed 13 steps with zero console or request errors. Captions use
+only the bundled DejaVu fonts, `word_highlight` colors the first word of each
+segment, fade transitions are dip-to-black, captions come only from blueprint
+on-screen text plus studio edits, and music/SFX tracks are not implemented. See
+[docs/PHASE-7.md](docs/PHASE-7.md#limits) for details.
