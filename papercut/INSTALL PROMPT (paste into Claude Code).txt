@@ -1,0 +1,9 @@
+Install the free "Papercut" Claude Code skill for me (my podcast & clip editing style) and set it up.
+
+1. FIND IT. I downloaded it from Skool / Google Drive. Look in ~/Downloads first, then ~/Desktop, for anything named like "Papercut" (a .zip or a folder; unzip it into a temporary folder if needed) until you find the folder papercut that has setup.sh and skill/papercut/SKILL.md inside. If you can't find it, ask me where it is.
+
+2. INSTALL IT: run `bash setup.sh` inside that papercut folder. It copies the skill to ~/.claude/skills/papercut/ (an older one is renamed papercut.backup-<date> first), makes its Python environment there and checks my computer. If it says something is missing (Python 3.10+, ffmpeg, Node.js), install it the free, official way (on a Mac: brew install python@3.12 ffmpeg node; if Homebrew isn't installed, tell me how first), then run setup.sh again until it prints "All set". On Windows use WSL. Ask before any step that needs my password.
+
+3. TELL ME in plain words: what you installed and where, and then: start a NEW Claude Code session so the skill loads, pick the strongest model (type /model and choose Opus), open it in the folder with my video (a talking take or a podcast clip, 15-60 seconds works best) and say "edit this in Papercut". It makes a 9:16 and a 16:9 version on my computer, for $0.
+
+Rules: keep everything free. Don't change anything outside ~/.claude/skills/papercut and the free tools listed above. Never publish, post or upload anything during setup.
