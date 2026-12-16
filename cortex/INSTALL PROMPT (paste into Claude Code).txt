@@ -1,0 +1,18 @@
+Copy everything between the two lines and paste it into Claude Code.
+------------------------------------------------------------
+Install the free "Cortex" Claude Code skill for me. It turns a video of me talking into a vertical short where my head cracks open while I talk: the frame shrinks into a black-and-white halftone card over a green copy of itself, the top of my head flies off like a lid, a brain fills my skull and glowing green objects grow out of it under a mint neon word, then it all closes and the next picture rises in. Plus curved CRT screens, warm halftone photos, captions, glitches and a green end card. It runs on my computer for free.
+
+1. FIND IT. I downloaded it from Skool / Google Drive. Look in my Downloads folder first, then my Desktop, for anything named like "cortex-skill" (a .zip or a folder). If it's a zip, unzip it into a new temporary folder. Find the folder cortex whose SKILL.md starts with "name: cortex". If you can't find it, ask me where it is.
+
+2. INSTALL IT to ~/.claude/skills/cortex/ (on Windows: C:\Users\<me>\.claude\skills\cortex\). If that folder already exists, move the old one OUT of the skills folder first, to ~/.claude/skill-backups/cortex-<today's date> (a copy left inside ~/.claude/skills/ loads as a second skill). Copy the whole folder: SKILL.md, README.md, LICENSE, scripts/, art/, assets/, reference/ and examples/.
+
+3. SET IT UP: run  node ~/.claude/skills/cortex/scripts/cortex.mjs setup  (on Windows put the path in quotes and use $HOME instead of ~ in PowerShell) and keep going until it prints "All set". It makes its own private Python in ~/.cortex and downloads the free tools it needs (the speech model and the cut-out model), about 1 GB the first time. If it says something is MISSING (ffmpeg, Node or Python), tell me the one command it prints (Windows: winget install Gyan.FFmpeg OpenJS.NodeJS.LTS Python.Python.3.12, Mac: brew install ffmpeg node python@3.12) and run it only after I say yes. On Windows, open a new terminal after installing, then run setup again.
+
+4. TEST IT: run  node ~/.claude/skills/cortex/scripts/cortex.mjs selftest  (3 to 10 minutes). It should print SELFTEST OK. If a step fails on my computer, read the error, fix it and run it again. Run one heavy job at a time (setup, selftest, renders) so my computer stays usable.
+
+5. TELL ME in plain words what you installed and where. Then tell me to start a NEW session so the skill loads, and to say:
+"make me a Cortex short from this video: <my video file>"
+and that I can add which part to use, or let you pick the best 15 to 40 seconds, and "use <my music file> as the music" if I want my own music. Best results: film facing the camera with some room above my head.
+
+Rules: don't change anything outside ~/.claude/skills/cortex, ~/.claude/skill-backups and ~/.cortex (except installing the free tools step 3 needs, after I say yes). Never post, send, publish or upload anything during setup.
+------------------------------------------------------------

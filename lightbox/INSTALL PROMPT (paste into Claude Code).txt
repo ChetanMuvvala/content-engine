@@ -1,0 +1,18 @@
+Copy everything between the two lines and paste it into Claude Code.
+------------------------------------------------------------
+Install the free "Lightbox" Claude Code skill for me. It turns a video of me talking into a premium vertical short: I talk in my real colour with two-word captions, huge words and my own clips go behind my head, and a white circle opens light-grey scenes with one real object that acts on my words. It runs on my computer for free.
+
+1. FIND IT. I downloaded it from Skool / Google Drive. Look in my Downloads folder first, then my Desktop, for anything named like "lightbox-skill" (a .zip or a folder). If it's a zip, unzip it into a new temporary folder. Find the folder lightbox whose SKILL.md starts with "name: lightbox". If you can't find it, ask me where it is.
+
+2. INSTALL IT to ~/.claude/skills/lightbox/ (on Windows: C:\Users\<me>\.claude\skills\lightbox\). If that folder already exists, move the old one OUT of the skills folder first, to ~/.claude/skill-backups/lightbox-<today's date> (a copy left inside ~/.claude/skills/ loads as a second skill). Copy the whole folder: SKILL.md, README.md, LICENSE, scripts/, template/, assets/, reference/ and examples/.
+
+3. SET IT UP: run  node ~/.claude/skills/lightbox/scripts/lb.mjs setup  (on Windows put the path in quotes and use $HOME instead of ~ in PowerShell) and keep going until it prints "All set". It makes its own private Python in ~/.lightbox and downloads the free tools it needs (the speech model, the person cut-out model and the renderer), about 1.5 GB the first time. If it says something is MISSING (ffmpeg, Node or Python), tell me the one command it prints (Windows: winget install Gyan.FFmpeg OpenJS.NodeJS.LTS Python.Python.3.12, Mac: brew install ffmpeg node python@3.12) and run it only after I say yes. On Windows, open a new terminal after installing, then run setup again.
+
+4. TEST IT: run  node ~/.claude/skills/lightbox/scripts/lb.mjs selftest  (2 to 10 minutes). It should print SELFTEST OK. If a step fails on my computer, read the error, fix it and run it again.
+
+5. TELL ME in plain words what you installed and where. Then tell me to start a NEW session so the skill loads, and to say:
+"make me a Lightbox short from this video: <my video file>"
+and that I can add which part to use (or let you pick the best 40 to 55 seconds), "use these videos of mine: <folder>" to show them behind my head, "use <my music file> as the music", my brand colour, or "no sound effects".
+
+Rules: don't change anything outside ~/.claude/skills/lightbox, ~/.claude/skill-backups and ~/.lightbox (except installing the free tools step 3 needs, after I say yes). Never post, send, publish or upload anything during setup.
+------------------------------------------------------------

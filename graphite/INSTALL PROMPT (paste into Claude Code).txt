@@ -1,0 +1,18 @@
+Copy everything between the two lines and paste it into Claude Code.
+------------------------------------------------------------
+Install the free "Graphite" Claude Code skill for me. It edits my talking-head videos like the viral "grey card" reels edit: white captions with one red glowing word, and every couple of seconds a grey graph-paper card with a moving 3D object built in code. It makes 9:16 and 16:9 and runs on my computer for free.
+
+1. FIND IT. I downloaded it from Skool / Google Drive. Look in my Downloads folder first, then my Desktop, for anything named like "graphite-skill" (a .zip or a folder). If it's a zip, unzip it into a new temporary folder. Find the folder graphite whose SKILL.md starts with "name: graphite". If you can't find it, ask me where it is.
+
+2. INSTALL IT to ~/.claude/skills/graphite/ (on Windows: C:\Users\<me>\.claude\skills\graphite\). If that folder already exists, move the old one OUT of the skills folder first, to ~/.claude/skill-backups/graphite-<today's date> (a copy left inside ~/.claude/skills/ loads as a second skill). Copy the whole folder: SKILL.md, README.md, LICENSE, scripts/, template/, reference/ and examples/.
+
+3. SET IT UP: run  node ~/.claude/skills/graphite/scripts/graphite.mjs setup  (on Windows put the path in quotes and use $HOME instead of ~ in PowerShell) and keep going until it prints "All set". It makes its own private Python in ~/.graphite and downloads the free tools it needs (the speech model and the renderer), about 1 GB the first time. If it says something is MISSING (ffmpeg, Node or Python), tell me the one command it prints (Windows: winget install Gyan.FFmpeg OpenJS.NodeJS.LTS Python.Python.3.12, Mac: brew install ffmpeg node python@3.12) and run it only after I say yes. On Windows, open a new terminal after installing, then run setup again.
+
+4. TEST IT: run  node ~/.claude/skills/graphite/scripts/graphite.mjs selftest  (about 2 minutes). It should print SELFTEST OK.
+
+5. TELL ME in plain words what you installed and where. Then tell me to start a NEW session so the skill loads, and to say:
+"make me a Graphite edit of this video: <my video file>"
+and that I can add "cut my mistakes", which part of the video to use, and "use <my music file> as the music" if I want music under my voice.
+
+Rules: don't change anything outside ~/.claude/skills/graphite, ~/.claude/skill-backups and ~/.graphite (except installing the free tools step 3 needs, after I say yes). Never post, send, publish or upload anything during setup.
+------------------------------------------------------------
