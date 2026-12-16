@@ -19,7 +19,7 @@ class Settings(BaseSettings):
     )
 
     app_name: str = "AI Content Engine API"
-    app_version: str = "0.7.0"
+    app_version: str = "0.8.0"
     environment: Literal["development", "test", "production"] = "development"
     api_prefix: str = "/api/v1"
     log_level: str = "INFO"
@@ -109,6 +109,15 @@ class Settings(BaseSettings):
     brand_intro_max_seconds: float = Field(default=15.0, ge=1.0, le=60.0)
     brand_fonts_dir: str | None = None
 
+    # Insights and automation (Phase 8): YouTube publishing, metrics and comments.
+    # Base URLs are configurable so tests and local verification can use a
+    # YouTube-API-compatible server without real credentials.
+    youtube_upload_base_url: str = "https://www.googleapis.com/upload/youtube/v3"
+    google_oauth_auth_url: str = "https://accounts.google.com/o/oauth2/v2/auth"
+    google_oauth_token_url: str = "https://oauth2.googleapis.com/token"
+    google_oauth_userinfo_url: str = "https://openidconnect.googleapis.com/v1/userinfo"
+    comments_sync_max_results: int = Field(default=100, ge=1, le=100)
+
     # Google Drive OAuth + token encryption (Fernet key)
     google_oauth_client_id: str | None = None
     google_oauth_client_secret: str | None = None
@@ -182,6 +191,14 @@ class Settings(BaseSettings):
 
     @property
     def drive_configured(self) -> bool:
+        return bool(
+            self.google_oauth_client_id
+            and self.google_oauth_client_secret
+            and self.integration_encryption_key
+        )
+
+    @property
+    def youtube_publish_configured(self) -> bool:
         return bool(
             self.google_oauth_client_id
             and self.google_oauth_client_secret

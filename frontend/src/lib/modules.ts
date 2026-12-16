@@ -81,15 +81,15 @@ export const MODULES: Record<
     title: "Insights",
     phase: "Phase 8",
     summary:
-      "Track generated and published content, engagement by platform, top templates and the hooks that performed best.",
+      "Track generated and published content, engagement by platform, top templates and the hooks that performed best. Publish renders to YouTube, sync performance and comments, and reply to viewers.",
     capabilities: [
-      "Generated and published content tracking",
-      "Performance and engagement snapshots",
-      "Top-performing editing templates",
-      "Successful hooks",
-      "Performance by platform with modular analytics adapters",
+      "YouTube publishing with OAuth and scheduled or immediate uploads",
+      "Performance snapshots from YouTube or entered by hand for any platform",
+      "Engagement by platform, top content, top templates and successful hooks",
+      "Comment sync, replies and ignore workflow for YouTube posts",
+      "Manual performance tracking for Instagram, TikTok and other platforms",
     ],
-    tables: ["content_performance", "content_items", "creator_videos"],
+    tables: ["content_performance", "content_publications", "content_comments", "content_items", "creator_videos"],
   },
   brandKit: {
     title: "Brand Kit",

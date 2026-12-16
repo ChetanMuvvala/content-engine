@@ -6,6 +6,7 @@ from app.api.routes import (
     brand,
     clips,
     footage,
+    insights,
     integrations,
     jobs,
     me,
@@ -31,4 +32,5 @@ def build_api_router() -> APIRouter:
     router.include_router(saved.router)
     router.include_router(brand.router)
     router.include_router(integrations.router)
+    router.include_router(insights.router)
     return router

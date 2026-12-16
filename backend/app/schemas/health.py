@@ -30,6 +30,7 @@ class FeaturesHealth(BaseModel):
     ai: FeatureHealth
     google_drive: FeatureHealth
     youtube: FeatureHealth
+    youtube_publishing: FeatureHealth | None = None
 
 
 class HealthChecks(BaseModel):

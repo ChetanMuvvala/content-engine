@@ -145,6 +145,7 @@ async def run_queue(
     drive_client_factory: DriveFactory | None = None,
     embeddings: Any = None,
     youtube_client_factory: Callable[[], Any] | None = None,
+    youtube_account_client_factory: Callable[[UUID], Awaitable[Any]] | None = None,
 ) -> int:
     """Process queued jobs until the queue is empty (or limit is reached)."""
     assert settings.database_url
@@ -163,6 +164,7 @@ async def run_queue(
         embeddings=embeddings if embeddings is not None else EmbeddingService(settings),
         drive_client_factory=drive_client_factory,
         youtube_client_factory=youtube_client_factory,
+        youtube_account_client_factory=youtube_account_client_factory,
     )
     processed = 0
     try:

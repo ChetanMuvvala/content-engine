@@ -7,7 +7,7 @@ videos, analyze a reference edit into a structured blueprint, recreate that
 editing structure with your own footage, apply a Brand Kit, and render the result
 with FFmpeg. No external video editor is required.
 
-**Status: Phases 1-7 are complete and verified live against a hosted Supabase
+**Status: Phases 1-8 are complete and verified live against a hosted Supabase
 project.** Uploads, transcription, scene cuts, Gemini descriptions/tags,
 semantic search and Google Drive OAuth + folder sync run end to end. Phase 3
 adds long-form clip suggestions (Gemini), FFmpeg clip extraction and the
@@ -25,8 +25,11 @@ caption style, logo, watermark, intro/outro, default format, editing style)
 and the Production Studio (clip trims, volume, cut/fade transitions, caption
 text and style edits). The default Brand Kit applies to new content drafts, and
 FFmpeg renders burn ASS captions, logo/watermark overlays, fade transitions and
-intro/outro videos into preview and final MP4 files. Real YouTube research
-waits for `YOUTUBE_API_KEY`.
+intro/outro videos into preview and final MP4 files. Phase 8 adds the Insights
+page: YouTube OAuth publishing, scheduled uploads through the worker,
+performance snapshots and sync, comment sync/reply/ignore, and insights by
+platform, content, template and hook. Real YouTube research and real YouTube
+publishing wait for `YOUTUBE_API_KEY` and YouTube OAuth consent.
 
 ## Stack
 
@@ -39,7 +42,7 @@ waits for `YOUTUBE_API_KEY`.
 | Worker | Python worker + FFmpeg, ffprobe, PySceneDetect, OpenCV, faster-whisper, fastembed (ONNX), numpy audio analysis |
 | Queue | Postgres `processing_jobs` with `FOR UPDATE SKIP LOCKED` and lease/backoff; Redis wake-up planned |
 | AI | fastembed `all-MiniLM-L6-v2` + CLIP (local); Google Gemini for descriptions/tags, clip suggestions and reference analysis (needs key) |
-| Integrations | Google Drive OAuth (interface, needs OAuth client) |
+| Integrations | Google Drive OAuth, YouTube OAuth publishing and comments (needs Google OAuth client and YouTube Data API v3) |
 | Deployment (planned) | Vercel (frontend), separate Python API + worker host |
 
 ## Repository layout
@@ -48,15 +51,15 @@ waits for `YOUTUBE_API_KEY`.
 frontend/                       Next.js app (dashboard, auth, footage UI, typed API client)
 backend/                        FastAPI API + worker
   app/
-    api/routes/                 health, me, projects, footage, clips, references, recreation, research, saved, brand, jobs, integrations
+    api/routes/                 health, me, projects, footage, clips, references, recreation, research, saved, brand, insights, jobs, integrations
     core/                       settings, JWT verification, errors, logging
     db/                         async pool, SQL repositories
     schemas/                    Pydantic API contracts
-    services/                   storage, media, transcription, embeddings, gemini, clips, frame_analysis, audio_analysis, references, recreation, brand, studio, research, youtube, google_drive
+    services/                   storage, media, transcription, embeddings, gemini, clips, frame_analysis, audio_analysis, references, recreation, brand, studio, research, youtube, youtube_account, google_drive, insights
     worker/                     runner, handlers, CLI entry (python -m app.worker)
-  tests/                        auth, health, projects, jobs, footage, clips, references, recreation, brand, research, worker pipeline, search, drive
+  tests/                        auth, health, projects, jobs, footage, clips, references, recreation, brand, research, insights, worker pipeline, search, drive
 supabase/
-  migrations/                   Phase 1 schema + Phase 2 footage + Phase 3 clips + Phase 4 reference indexes + Phase 5 recreation indexes + Phase 6 research indexes + Phase 7 brand kit
+  migrations/                   Phase 1 schema + Phase 2 footage + Phase 3 clips + Phase 4 reference indexes + Phase 5 recreation indexes + Phase 6 research indexes + Phase 7 brand kit + Phase 8 insights
   local/bootstrap.sql           plain-Postgres shim for local tests only (never apply to Supabase)
 docs/
   ARCHITECTURE.md               technical plan, schema, API, workers, timeline, limits
@@ -67,6 +70,7 @@ docs/
   PHASE-5.md                    recreation engine scope, matching, timeline, render config, verification and limits
   PHASE-6.md                    research scope, YouTube adapter, outlier scoring, saved items, config, verification and limits
   PHASE-7.md                    Brand Kit and Production Studio scope, settings, assets, renderer, config, verification and limits
+  PHASE-8.md                    Insights and automation scope, publishing, performance, comments, config, verification and limits
   screenshots/                  screens from local and hosted verification
 ```
 
@@ -83,7 +87,8 @@ docs/
    `20261216000004_phase4_references.sql`,
    `20261216000005_phase5_recreation.sql`,
    `20261216000006_phase6_research.sql`,
-   `20261216000007_phase7_brand_kit.sql`.
+   `20261216000007_phase7_brand_kit.sql`,
+   `20261216000008_phase8_insights.sql`.
 3. Create a **private** Storage bucket named `content-engine`
    (Storage -> New bucket).
 4. Copy the Project URL, publishable key and secret key from the dashboard
@@ -118,7 +123,8 @@ cp backend/.env.example backend/.env
 | | `YOUTUBE_API_KEY`, `YOUTUBE_API_BASE_URL` (optional) | Turns on YouTube research (YouTube Data API v3, key sent in `X-Goog-Api-Key` header); base URL override defaults to `https://www.googleapis.com/youtube/v3` |
 | | `RESEARCH_MAX_VIDEOS`, `RESEARCH_WINDOW_VIDEOS`, `RESEARCH_WINDOW_DAYS`, `RESEARCH_MIN_VIDEOS` (optional) | Creator sync and outlier limits (defaults 50 fetched, window 30 videos / 90 days, minimum 5 videos with views) |
 | | `BRAND_FONTS_DIR`, `BRAND_IMAGE_MAX_BYTES`, `BRAND_VIDEO_MAX_BYTES`, `BRAND_INTRO_MAX_SECONDS` (optional) | Brand Kit limits: bundled font folder for FFmpeg subtitles (default `app/assets/fonts`), logo/watermark size (10 MB), intro/outro size (200 MB), intro/outro trim length (15 s) |
-| | `GOOGLE_OAUTH_CLIENT_ID`, `GOOGLE_OAUTH_CLIENT_SECRET`, `INTEGRATION_ENCRYPTION_KEY` (optional) | Turns on Google Drive OAuth and folder sync |
+| | `GOOGLE_OAUTH_CLIENT_ID`, `GOOGLE_OAUTH_CLIENT_SECRET`, `INTEGRATION_ENCRYPTION_KEY` (optional) | Turns on Google Drive OAuth, folder sync, and YouTube OAuth publishing/comments |
+| | `YOUTUBE_UPLOAD_BASE_URL`, `GOOGLE_OAUTH_AUTH_URL`, `GOOGLE_OAUTH_TOKEN_URL`, `GOOGLE_OAUTH_USERINFO_URL`, `COMMENTS_SYNC_MAX_RESULTS` (optional) | Phase 8 endpoint overrides for YouTube upload and Google OAuth (defaults are the official Google URLs) and max comments per video per sync (default 100) |
 | | `CORS_ORIGINS`, `ENVIRONMENT`, `LOG_LEVEL` | Runtime mode and log level |
 
 Never put secret keys (`service_role`, Supabase secret key, database password)
@@ -263,6 +269,29 @@ when omitted. `PATCH /api/v1/content/{id}` accepts `brand_kit_id` or
 `timeline_edits` (`clip_edits`, `captions`, `caption_style`); they cannot be
 combined with each other or with `selections`.
 
+### Insights and automation (Phase 8)
+
+| Method | Path | Description |
+| --- | --- | --- |
+| GET | `/api/v1/insights` | Aggregated insights (`project_id`, `platform`) |
+| POST | `/api/v1/integrations/{provider}/connect` | Start OAuth for a publishing provider; only `youtube` (501 for others) |
+| DELETE | `/api/v1/integrations/youtube` | Disconnect YouTube and delete stored tokens |
+| POST | `/api/v1/performance/snapshots` | Record a manual performance snapshot |
+| POST | `/api/v1/performance/sync` | Queue `collect_performance` for published YouTube posts |
+| POST | `/api/v1/comments/sync` | Queue `sync_comments` for published YouTube posts |
+| GET | `/api/v1/comments` | List synced comments (`project_id`, `content_item_id`, `status`) |
+| POST | `/api/v1/comments/{id}/reply` | Post a reply to a YouTube comment |
+| POST | `/api/v1/comments/{id}/ignore` | Mark a comment ignored |
+| POST | `/api/v1/publishing/{provider}/schedule` | Schedule a ready render for publishing; only `youtube` |
+| GET | `/api/v1/publishing` | List scheduled, published, failed and canceled posts |
+| POST | `/api/v1/publishing/{id}/cancel` | Cancel a scheduled post |
+
+YouTube publishing uses the Google OAuth client. Enable YouTube Data API v3
+and add the scopes `youtube.upload`, `youtube.force-ssl` and `youtube.readonly`.
+The OAuth callback stays `/api/v1/integrations/google-drive/callback`; the
+signed state stores the provider. Instagram and TikTok publishing return 501;
+use manual performance snapshots for those platforms.
+
 The dashboard serves footage, reference and render thumbnails and previews through
 authenticated Next.js routes: `GET /api/footage/{id}/thumbnail`,
 `GET /api/footage/{id}/proxy`, `GET /api/references/{id}/thumbnail`,
@@ -282,15 +311,17 @@ TEST_DATABASE_URL="postgresql://postgres:<password>@<host>:5432/postgres" \
   .venv/bin/python -m pytest -q
 ```
 
-Last results in this workspace: backend 54 passed; frontend typecheck, lint and
+Last results in this workspace: backend 58 passed; frontend typecheck, lint and
 production build passed; live API + worker pipeline and browser E2E passed against
 the hosted Supabase project (including real Gemini clip suggestions and vision
 reference analysis, FFmpeg clip extraction, blueprint versioning and rename,
 Phase 5 footage matching with real embeddings and FFmpeg preview/final renders,
 Phase 6 research/saved flows against a local YouTube-API-compatible mock
-server, and Phase 7 Brand Kit uploads, studio edits and branded renders with
-burned captions, logo/watermark overlays, fade transitions and intro/outro).
-Details are in [docs/PHASE-7.md](docs/PHASE-7.md#verification).
+server, Phase 7 Brand Kit uploads, studio edits and branded renders with
+burned captions, logo/watermark overlays, fade transitions and intro/outro, and
+Phase 8 YouTube OAuth publishing, performance sync/manual snapshots, comments
+sync/reply/ignore and insights against a local YouTube-compatible server).
+Details are in [docs/PHASE-8.md](docs/PHASE-8.md#verification).
 
 ## Documentation
 
@@ -311,6 +342,9 @@ Details are in [docs/PHASE-7.md](docs/PHASE-7.md#verification).
 - [docs/PHASE-7.md](docs/PHASE-7.md) - Phase 7 Brand Kit and Production Studio
   scope, settings sections, assets, renderer, API, configuration, verification
   results and limits.
+- [docs/PHASE-8.md](docs/PHASE-8.md) - Phase 8 Insights and automation scope,
+  YouTube OAuth publishing, performance tracking, comments, insights
+  aggregation, API, configuration, verification results and limits.
 
 ## Phase roadmap
 
@@ -323,7 +357,7 @@ Details are in [docs/PHASE-7.md](docs/PHASE-7.md#verification).
 | 5 | Recreation engine: footage matching, timeline generation, FFmpeg rendering, preview (Brand Kit styling moves to Phase 7) | Complete (hosted + local verification, including real embeddings, FFmpeg renders and browser E2E) |
 | 6 | Research: YouTube, creator tracking, outliers, saved references, recreate flow | Complete (hosted + local verification with a local YouTube API-compatible mock; real YouTube needs `YOUTUBE_API_KEY`) |
 | 7 | Production Studio and Brand Kit: timeline edits, captions, transitions, brand overlays, export | Complete (hosted + local verification, including real storage uploads, studio edits, FFmpeg branded renders and browser E2E) |
-| 8 | Insights and automation: performance tracking, publishing, comments | Planned |
+| 8 | Insights and automation: performance tracking, publishing, comments | Complete (hosted + local verification with a local YouTube-compatible server; real YouTube needs `YOUTUBE_API_KEY` and OAuth consent) |
 
 ## Current verification limits
 
@@ -389,3 +423,17 @@ only the bundled DejaVu fonts, `word_highlight` colors the first word of each
 segment, fade transitions are dip-to-black, captions come only from blueprint
 on-screen text plus studio edits, and music/SFX tracks are not implemented. See
 [docs/PHASE-7.md](docs/PHASE-7.md#limits) for details.
+
+Phase 8 is verified with the same hosted project and a local worker: YouTube
+OAuth connect and callback stored encrypted tokens, a publish job uploaded a
+real 14,451-byte render, performance sync and a manual Instagram snapshot gave
+a 1.9K-view breakdown across 3 snapshots, comments sync stored 2 comments with
+one reply posted and one ignored, and a newer snapshot replaced the older one
+in insights. The Insights browser E2E saved a manual snapshot (totals updated to
+1.8K views, 4 snapshots), clicked Publish now (worker uploaded a second video)
+and found no horizontal overflow at 1280 px or 390 px with 0 console errors. No
+`YOUTUBE_API_KEY` exists and the Google OAuth client has no YouTube consent yet,
+so publishing, statistics and comments ran against a local
+YouTube-API-compatible server. Instagram and TikTok publishing return 501;
+manual snapshots cover them. See [docs/PHASE-8.md](docs/PHASE-8.md#limits) for
+details.

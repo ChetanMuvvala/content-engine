@@ -50,6 +50,7 @@ export interface FeaturesHealth {
   ai: FeatureHealth;
   google_drive: FeatureHealth;
   youtube?: FeatureHealth;
+  youtube_publishing?: FeatureHealth;
 }
 
 export interface HealthResponse {
@@ -1060,4 +1061,206 @@ export interface StudioTimelineEdits {
   clipEdits?: StudioClipEdit[];
   captions?: StudioCaptionInput[];
   captionStyle?: StudioCaptionStyleUpdate;
+}
+
+// --------------------------------------------------------------------------- //
+// Phase 8 - Insights and automation
+// --------------------------------------------------------------------------- //
+
+export type InsightPlatform = "youtube" | "instagram" | "tiktok" | "other";
+export type PublishPlatform = "youtube" | "instagram" | "tiktok";
+export type PublicationStatus =
+  | "scheduled"
+  | "publishing"
+  | "published"
+  | "failed"
+  | "canceled";
+export type CommentStatus = "new" | "replied" | "ignored";
+export type PostPrivacy = "private" | "unlisted" | "public";
+
+export interface ConnectResponse {
+  provider: string;
+  authorize_url: string;
+}
+
+export interface PerformanceSnapshot {
+  id: string;
+  user_id: string;
+  content_item_id: string | null;
+  platform: InsightPlatform;
+  platform_post_id: string | null;
+  url: string | null;
+  published_at: string | null;
+  captured_at: string;
+  views: number | null;
+  likes: number | null;
+  comments: number | null;
+  shares: number | null;
+  saves: number | null;
+  engagement_rate: number | null;
+  source: string;
+  raw_metrics: Record<string, unknown>;
+  created_at: string;
+}
+
+export interface PerformanceSyncResponse {
+  job: Job;
+  publications: number;
+}
+
+export interface Publication {
+  id: string;
+  user_id: string;
+  content_item_id: string;
+  render_id: string | null;
+  platform: PublishPlatform;
+  status: PublicationStatus;
+  scheduled_for: string;
+  published_at: string | null;
+  title: string;
+  description: string;
+  privacy: PostPrivacy;
+  made_for_kids: boolean;
+  external_post_id: string | null;
+  url: string | null;
+  error: string | null;
+  job_id: string | null;
+  metadata: Record<string, unknown>;
+  created_at: string;
+  updated_at: string;
+  content_title: string | null;
+  job: JobBrief | null;
+}
+
+export interface PublicationScheduleResponse {
+  publication: Publication;
+  job: Job;
+}
+
+export interface PublicationListResponse {
+  items: Publication[];
+  total: number;
+}
+
+export interface Comment {
+  id: string;
+  user_id: string;
+  content_item_id: string | null;
+  publication_id: string | null;
+  platform: PublishPlatform;
+  platform_comment_id: string;
+  platform_parent_id: string | null;
+  author_name: string | null;
+  author_channel_id: string | null;
+  text: string;
+  like_count: number | null;
+  published_at: string | null;
+  status: CommentStatus;
+  reply_text: string | null;
+  replied_at: string | null;
+  metadata: Record<string, unknown>;
+  created_at: string;
+  updated_at: string;
+  content_title: string | null;
+}
+
+export interface CommentListResponse {
+  items: Comment[];
+  total: number;
+}
+
+export interface CommentSyncResponse {
+  job: Job;
+  publications: number;
+}
+
+export interface InsightsSummary {
+  content_items: number;
+  published_posts: number;
+  tracked_posts: number;
+  snapshots: number;
+  total_views: number;
+  total_likes: number;
+  total_comments: number;
+  total_shares: number;
+  total_saves: number;
+  engagement_rate: number | null;
+}
+
+export interface PlatformInsight {
+  platform: string;
+  posts: number;
+  views: number;
+  likes: number;
+  comments: number;
+  shares: number;
+  saves: number;
+  engagement_rate: number | null;
+  last_captured_at: string | null;
+}
+
+export interface TopContentInsight {
+  content_item_id: string;
+  title: string;
+  platform: string;
+  url: string | null;
+  views: number;
+  likes: number;
+  comments: number;
+  shares: number;
+  saves: number;
+  engagement_rate: number | null;
+  captured_at: string | null;
+  published_at: string | null;
+  hook: string | null;
+  template_name: string | null;
+}
+
+export interface TemplateInsight {
+  blueprint_id: string | null;
+  name: string;
+  posts: number;
+  views: number;
+  engagement_rate: number | null;
+}
+
+export interface HookInsight {
+  hook: string;
+  content_item_id: string;
+  title: string;
+  platform: string;
+  views: number;
+  engagement_rate: number | null;
+}
+
+export interface ResearchVideoInsight {
+  id: string;
+  title: string | null;
+  creator: string | null;
+  views: number | null;
+  outlier_score: number | null;
+  url: string | null;
+}
+
+export interface ResearchInsight {
+  creators: number;
+  videos: number;
+  outliers: number;
+  top_videos: ResearchVideoInsight[];
+}
+
+export interface InsightsResponse {
+  summary: InsightsSummary;
+  platforms: PlatformInsight[];
+  top_content: TopContentInsight[];
+  top_templates: TemplateInsight[];
+  top_hooks: HookInsight[];
+  research: ResearchInsight;
+  generated_at: string;
+}
+
+export interface InsightsState {
+  insights: InsightsResponse;
+  publications: Publication[];
+  comments: Comment[];
 }

@@ -27,8 +27,16 @@ from app.core.config import Settings
 logger = logging.getLogger(__name__)
 
 GOOGLE_DRIVE_PROVIDER = "google_drive"
+YOUTUBE_PROVIDER = "youtube"
 DRIVE_SCOPES = [
     "https://www.googleapis.com/auth/drive.readonly",
+    "openid",
+    "email",
+]
+YOUTUBE_SCOPES = [
+    "https://www.googleapis.com/auth/youtube.upload",
+    "https://www.googleapis.com/auth/youtube.force-ssl",
+    "https://www.googleapis.com/auth/youtube.readonly",
     "openid",
     "email",
 ]
@@ -77,9 +85,12 @@ def _state_key(settings: Settings) -> bytes:
     return hashlib.sha256(settings.integration_encryption_key.encode()).digest()
 
 
-def make_oauth_state(settings: Settings, user_id: UUID) -> str:
+def make_oauth_state(
+    settings: Settings, user_id: UUID, *, provider: str = GOOGLE_DRIVE_PROVIDER
+) -> str:
     payload = {
         "uid": str(user_id),
+        "provider": provider,
         "exp": int(time.time()) + 600,
         "nonce": secrets.token_hex(8),
     }
@@ -88,7 +99,7 @@ def make_oauth_state(settings: Settings, user_id: UUID) -> str:
     return f"{raw}.{signature}"
 
 
-def verify_oauth_state(settings: Settings, state: str) -> UUID:
+def verify_oauth_state_payload(settings: Settings, state: str) -> dict[str, Any]:
     try:
         raw, signature = state.split(".", 1)
     except ValueError as exc:
@@ -100,29 +111,52 @@ def verify_oauth_state(settings: Settings, state: str) -> UUID:
         padded = raw + "=" * (-len(raw) % 4)
         payload = json.loads(base64.urlsafe_b64decode(padded.encode()))
         if int(payload.get("exp", 0)) < int(time.time()):
-            raise DriveError("Google Drive connection request expired. Start again.")
-        return UUID(str(payload["uid"]))
+            raise DriveError("Connection request expired. Start again.")
+        provider = str(payload.get("provider") or GOOGLE_DRIVE_PROVIDER)
+        return {"user_id": UUID(str(payload["uid"])), "provider": provider}
     except DriveError:
         raise
     except Exception as exc:  # noqa: BLE001
         raise DriveError("Invalid OAuth state.") from exc
 
 
-def build_authorize_url(settings: Settings, user_id: UUID) -> str:
+def verify_oauth_state(settings: Settings, state: str) -> UUID:
+    return verify_oauth_state_payload(settings, state)["user_id"]
+
+
+def _build_google_authorize_url(
+    settings: Settings, user_id: UUID, *, provider: str, scopes: list[str]
+) -> str:
     redirect_uri = settings.resolved_google_redirect_uri
     if not settings.drive_configured or not redirect_uri:
-        raise DriveError("Google Drive OAuth is not configured on the backend.")
+        raise DriveError("Google OAuth is not configured on the backend.")
     params = {
         "client_id": settings.google_oauth_client_id,
         "redirect_uri": redirect_uri,
         "response_type": "code",
-        "scope": " ".join(DRIVE_SCOPES),
+        "scope": " ".join(scopes),
         "access_type": "offline",
         "prompt": "consent",
         "include_granted_scopes": "true",
-        "state": make_oauth_state(settings, user_id),
+        "state": make_oauth_state(settings, user_id, provider=provider),
     }
-    return f"{GOOGLE_AUTH_URL}?{urlencode(params)}"
+    return f"{settings.google_oauth_auth_url}?{urlencode(params)}"
+
+
+def build_authorize_url(settings: Settings, user_id: UUID) -> str:
+    if not settings.drive_configured:
+        raise DriveError("Google Drive OAuth is not configured on the backend.")
+    return _build_google_authorize_url(
+        settings, user_id, provider=GOOGLE_DRIVE_PROVIDER, scopes=DRIVE_SCOPES
+    )
+
+
+def build_youtube_authorize_url(settings: Settings, user_id: UUID) -> str:
+    if not settings.drive_configured:
+        raise DriveError("YouTube publishing OAuth is not configured on the backend.")
+    return _build_google_authorize_url(
+        settings, user_id, provider=YOUTUBE_PROVIDER, scopes=YOUTUBE_SCOPES
+    )
 
 
 def _expires_at_iso(expires_in: int | float | None) -> str:
@@ -145,7 +179,7 @@ async def exchange_code(settings: Settings, code: str) -> dict[str, Any]:
         raise DriveError("Google Drive OAuth is not configured on the backend.")
     async with httpx.AsyncClient(timeout=30.0) as client:
         response = await client.post(
-            GOOGLE_TOKEN_URL,
+            settings.google_oauth_token_url,
             data={
                 "code": code,
                 "client_id": settings.google_oauth_client_id,
@@ -164,10 +198,12 @@ async def exchange_code(settings: Settings, code: str) -> dict[str, Any]:
     return payload
 
 
-async def fetch_userinfo(access_token: str) -> dict[str, Any]:
+async def fetch_userinfo(
+    access_token: str, settings: Settings | None = None
+) -> dict[str, Any]:
     async with httpx.AsyncClient(timeout=30.0) as client:
         response = await client.get(
-            GOOGLE_USERINFO_URL, headers={"Authorization": f"Bearer {access_token}"}
+            settings.google_oauth_userinfo_url, headers={"Authorization": f"Bearer {access_token}"}
         )
     if response.status_code != 200:
         return {}
@@ -175,10 +211,13 @@ async def fetch_userinfo(access_token: str) -> dict[str, Any]:
 
 
 def token_bundle(
-    token_response: dict[str, Any], *, previous_refresh_token: str | None = None
+    token_response: dict[str, Any],
+    *,
+    previous_refresh_token: str | None = None,
+    default_scopes: list[str] | None = None,
 ) -> dict[str, Any]:
     refresh_token = token_response.get("refresh_token") or previous_refresh_token
-    scope = token_response.get("scope") or " ".join(DRIVE_SCOPES)
+    scope = token_response.get("scope") or " ".join(default_scopes or DRIVE_SCOPES)
     return {
         "access_token": token_response["access_token"],
         "refresh_token": refresh_token,
@@ -224,7 +263,7 @@ class GoogleDriveClient:
             )
         async with httpx.AsyncClient(timeout=30.0) as client:
             response = await client.post(
-                GOOGLE_TOKEN_URL,
+                self._settings.google_oauth_token_url,
                 data={
                     "client_id": self._settings.google_oauth_client_id,
                     "client_secret": self._settings.google_oauth_client_secret,

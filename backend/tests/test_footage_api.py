@@ -228,10 +228,12 @@ def test_health_reports_feature_status(client: TestClient) -> None:
         "ai",
         "google_drive",
         "youtube",
+        "youtube_publishing",
     }
     # Test settings have no storage or AI credentials configured.
     assert features["storage"]["status"] == "not_configured"
     assert features["ai"]["status"] == "not_configured"
     assert features["google_drive"]["status"] == "not_configured"
     assert features["youtube"]["status"] == "not_configured"
+    assert features["youtube_publishing"]["status"] == "not_configured"
     assert features["embeddings"]["status"] == "configured"

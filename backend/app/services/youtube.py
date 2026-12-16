@@ -356,6 +356,37 @@ class YouTubeClient:
         videos.sort(key=lambda video: order.get(video.video_id, len(order)))
         return videos
 
+    async def get_video_statistics(self, video_ids: list[str]) -> dict[str, dict[str, Any]]:
+        """Public video statistics by id, using the API key (no OAuth needed)."""
+        from app.services.youtube_account import parse_video_statistics
+
+        if not video_ids:
+            return {}
+        payload = await self._get(
+            "videos", {"part": "statistics,snippet", "id": ",".join(video_ids[:50])}
+        )
+        items = payload.get("items")
+        return parse_video_statistics(items if isinstance(items, list) else [])
+
+    async def list_comments(
+        self, video_id: str, *, max_results: int = 100
+    ) -> list[dict[str, Any]]:
+        """Public comment threads for a video, using the API key."""
+        from app.services.youtube_account import parse_comment_threads
+
+        payload = await self._get(
+            "commentThreads",
+            {
+                "part": "snippet,replies",
+                "videoId": video_id,
+                "maxResults": max(1, min(int(max_results), 100)),
+                "order": "time",
+                "textFormat": "plainText",
+            },
+        )
+        items = payload.get("items")
+        return parse_comment_threads(items if isinstance(items, list) else [])
+
     async def get_video(self, url_or_id: str) -> VideoInfo:
         video_id = parse_video_url(url_or_id)
         if not video_id:

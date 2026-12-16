@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from datetime import datetime
 from typing import Any
 from uuid import UUID
 
@@ -26,15 +27,19 @@ async def create_job(
     entity_id: UUID | None = None,
     dedupe_key: str | None = None,
     max_attempts: int = 3,
+    run_after: datetime | None = None,
 ) -> tuple[dict[str, Any], bool]:
-    """Insert a job, or return the existing active job for the same dedupe key."""
+    """Insert a job, or return the existing active job for the same dedupe key.
+
+    ``run_after`` delays the job (for example a scheduled publication).
+    """
     async with conn.cursor() as cur:
         if dedupe_key:
             await cur.execute(
                 f"""
                 insert into public.processing_jobs
-                  (user_id, project_id, kind, dedupe_key, entity_type, entity_id, payload, max_attempts)
-                values (%s, %s, %s, %s, %s, %s, %s, %s)
+                  (user_id, project_id, kind, dedupe_key, entity_type, entity_id, payload, max_attempts, run_after)
+                values (%s, %s, %s, %s, %s, %s, %s, %s, coalesce(%s, now()))
                 on conflict (kind, dedupe_key)
                   where dedupe_key is not null and status in ('queued', 'running')
                   do nothing
@@ -49,6 +54,7 @@ async def create_job(
                     entity_id,
                     Jsonb(payload or {}),
                     max_attempts,
+                    run_after,
                 ),
             )
             row = await cur.fetchone()
@@ -70,11 +76,20 @@ async def create_job(
         await cur.execute(
             f"""
             insert into public.processing_jobs
-              (user_id, project_id, kind, entity_type, entity_id, payload, max_attempts)
-            values (%s, %s, %s, %s, %s, %s, %s)
+              (user_id, project_id, kind, entity_type, entity_id, payload, max_attempts, run_after)
+            values (%s, %s, %s, %s, %s, %s, %s, coalesce(%s, now()))
             returning {JOB_COLUMNS}
             """,
-            (user_id, project_id, kind, entity_type, entity_id, Jsonb(payload or {}), max_attempts),
+            (
+                user_id,
+                project_id,
+                kind,
+                entity_type,
+                entity_id,
+                Jsonb(payload or {}),
+                max_attempts,
+                run_after,
+            ),
         )
         row = await cur.fetchone()
     assert row is not None

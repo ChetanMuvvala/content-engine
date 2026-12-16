@@ -13,7 +13,7 @@ def test_service_info() -> None:
     assert response.status_code == 200
     body = response.json()
     assert body["name"] == "AI Content Engine API"
-    assert body["version"] == "0.7.0"
+    assert body["version"] == "0.8.0"
     assert body["health_url"] == "/health"
     assert response.headers.get("x-request-id")
 

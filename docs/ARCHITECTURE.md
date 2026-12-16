@@ -4,7 +4,7 @@ This document is the technical plan requested before implementation. It describe
 the target system, the database schema, the API surface, background workflows, the
 editing timeline contract, limitations and the simplest way to build each phase.
 
-Phases 1-7 are implemented. Later sections are design decisions, not claims of
+Phases 1-8 are implemented. Later sections are design decisions, not claims of
 working code.
 
 ## 1. Design principles
@@ -123,7 +123,9 @@ Deduplication indexes:
 | `creators` | Tracked creator accounts: platform, account id, handle, follower count, median views, median engagement rate, sync status. Unique `(user_id, platform, platform_account_id)`. |
 | `creator_videos` | Videos for a creator: metrics (views, likes, comments, shares, saves), engagement rate, `outlier_score`, raw metrics JSON. Unique `(creator_id, platform_video_id)`. |
 | `saved_items` | Saved reference videos, outlier videos, blueprints, content ideas or editing templates. Optional pointers to the source rows. |
-| `content_performance` | Performance snapshots per published content item and platform, written by modular analytics adapters. |
+| `content_performance` | Performance snapshots per published content item and platform, written by manual entry and modular analytics adapters. `source` records the origin. |
+| `content_publications` | Scheduled, publishing, published, failed and canceled posts per content item and platform, with render, title, description, privacy, external post id, URL, error and job id. |
+| `content_comments` | Synced platform comments per publication with author, text, like count, status (`new`, `replied`, `ignored`), reply text and reply time. |
 
 ### 3.7 Conventions
 
@@ -171,7 +173,7 @@ Deduplication indexes:
 | Research | `GET /research/creators`, `POST /research/creators`, `POST /research/creators/{id}/sync`, `DELETE /research/creators/{id}`, `GET /research/videos` (sort by outlier/views/date), `POST /research/videos/import`, `POST /research/videos/{id}/reference` | 6 |
 | Saved | `GET /saved`, `POST /saved`, `DELETE /saved/{id}` | 6 |
 | Brand Kit | `GET/POST /brand-kits`, `GET/PATCH/DELETE /brand-kits/{id}`, `POST /brand-kits/{id}/assets` (presigned upload), `GET /brand-kits/{id}/assets` | 7 |
-| Insights | `GET /insights`, `POST /integrations/{provider}/connect`, `POST /performance/sync`, `POST /publishing/{provider}/schedule` | 8 |
+| Insights | `GET /insights`, `POST /integrations/{provider}/connect`, `DELETE /integrations/youtube`, `POST /performance/snapshots`, `POST /performance/sync`, `POST /comments/sync`, `GET /comments`, `POST /comments/{id}/reply`, `POST /comments/{id}/ignore`, `POST /publishing/{provider}/schedule`, `GET /publishing`, `POST /publishing/{id}/cancel` | 8 |
 
 ## 5. Background processing
 
@@ -209,7 +211,9 @@ Deduplication indexes:
 | `build_timeline` | Choose best non-conflicting clips and source in/out points -> build timeline JSON v1.0 with brand kit -> save `content_items.timeline`, set `ready_to_render` or flag missing segments. |
 | `render_video` | Validate timeline -> resolve source objects (drive/R2) -> build FFmpeg filter graph (trim/concat, scale/crop, zoom, transitions, overlays, captions, audio mix) -> encode MP4 H.264/AAC (1080x1920 by default) -> upload to R2 -> create `renders` row, update `content_items.status`. |
 | `sync_creator` | Platform adapter fetches creator videos and metrics -> upsert `creator_videos` -> recompute `creators.median_views`/median engagement -> recompute outlier scores. |
-| `collect_performance` | Analytics adapter fetches snapshots for published posts -> insert `content_performance` rows. |
+| `publish_content` | Download the ready render from storage -> upload to YouTube with the connected account (resumable upload) -> mark the publication published with video id and URL, or failed on final error. |
+| `collect_performance` | Analytics adapter fetches snapshots for published posts (connected YouTube account or API key) -> insert `content_performance` rows. |
+| `sync_comments` | Fetch comment threads for published YouTube posts -> upsert `content_comments` rows, keeping replied/ignored status. |
 
 ### 5.3 Upload path
 

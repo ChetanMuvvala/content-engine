@@ -63,6 +63,15 @@ async def health(response: Response, request: Request) -> HealthResponse:
             if settings.youtube_configured
             else "Set YOUTUBE_API_KEY to enable YouTube creator research.",
         ),
+        youtube_publishing=_feature(
+            settings.youtube_publish_configured,
+            None
+            if settings.youtube_publish_configured
+            else (
+                "Set GOOGLE_OAUTH_CLIENT_ID, GOOGLE_OAUTH_CLIENT_SECRET and "
+                "INTEGRATION_ENCRYPTION_KEY to enable YouTube publishing."
+            ),
+        ),
     )
 
     overall: Literal["ok", "degraded", "unhealthy"]

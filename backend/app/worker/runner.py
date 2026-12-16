@@ -19,6 +19,7 @@ logger = logging.getLogger("app.worker")
 
 DriveClientFactory = Callable[[UUID], Awaitable[Any]]
 YoutubeClientFactory = Callable[[], Any]
+YoutubeAccountClientFactory = Callable[[UUID], Awaitable[Any]]
 
 
 class PermanentJobError(Exception):
@@ -33,6 +34,7 @@ class WorkerContext:
     embeddings: EmbeddingService
     drive_client_factory: DriveClientFactory | None = None
     youtube_client_factory: YoutubeClientFactory | None = None
+    youtube_account_client_factory: YoutubeAccountClientFactory | None = None
     handlers: dict[str, Callable[[WorkerContext, dict[str, Any]], Awaitable[dict[str, Any]]]] = field(
         default_factory=dict
     )
@@ -160,6 +162,20 @@ async def _record_failure(
                     )
         except Exception:  # noqa: BLE001
             logger.exception("could not mark render failed", extra={"job_id": str(job_id)})
+    elif kind == "publish_content" and payload.get("publication_id"):
+        from app.db.repositories import insights as insights_repo
+
+        try:
+            async with ctx.pool.connection() as conn:
+                await insights_repo.update_publication_fields(
+                    conn,
+                    UUID(str(payload["publication_id"])),
+                    {"status": "failed", "error": message[:1000]},
+                )
+        except Exception:  # noqa: BLE001
+            logger.exception(
+                "could not mark publication failed", extra={"job_id": str(job_id)}
+            )
     elif kind == "sync_creator" and payload.get("creator_id"):
         from app.db.repositories import research as research_repo
 

@@ -9,6 +9,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import re
+import shutil
 import tempfile
 from datetime import datetime, timezone
 from pathlib import Path
@@ -18,6 +19,7 @@ from uuid import UUID
 from app.db.repositories import brand as brand_repo
 from app.db.repositories import clips as clips_repo
 from app.db.repositories import footage as footage_repo
+from app.db.repositories import insights as insights_repo
 from app.db.repositories import integrations as integrations_repo
 from app.db.repositories import jobs as jobs_repo
 from app.db.repositories import recreation as recreation_repo
@@ -29,12 +31,18 @@ from app.services import audio_analysis, frame_analysis
 from app.services import brand as brand_service
 from app.services import clips as clips_service
 from app.services import gemini, google_drive, media, transcription
+from app.services import insights as insights_service
 from app.services import recreation as recreation_service
 from app.services import references as references_service
 from app.services import research as research_service
 from app.services.embeddings import EmbeddingsUnavailable
 from app.services.google_drive import DriveError, GoogleDriveClient
 from app.services.youtube import YouTubeClient, YouTubeError
+from app.services.youtube_account import (
+    YouTubeAccountClient,
+    YouTubeAccountError,
+    load_youtube_account_client,
+)
 from app.worker.runner import PermanentJobError, WorkerContext
 
 logger = logging.getLogger("app.worker")
@@ -1887,6 +1895,254 @@ async def handle_sync_creator(ctx: WorkerContext, job: dict[str, Any]) -> dict[s
     }
 
 
+async def _youtube_account_client_for(
+    ctx: WorkerContext, user_id: UUID
+) -> YouTubeAccountClient:
+    if ctx.youtube_account_client_factory is not None:
+        return await ctx.youtube_account_client_factory(user_id)
+    if not ctx.settings.youtube_publish_configured:
+        raise PermanentJobError(
+            "YouTube publishing is not configured on the backend. Set "
+            "GOOGLE_OAUTH_CLIENT_ID, GOOGLE_OAUTH_CLIENT_SECRET and INTEGRATION_ENCRYPTION_KEY."
+        )
+    client = await load_youtube_account_client(ctx.pool, ctx.settings, user_id)
+    if client is None:
+        raise PermanentJobError(
+            "YouTube is not connected for this account. Connect YouTube on the Insights page."
+        )
+    return client
+
+
+async def _youtube_read_client(ctx: WorkerContext, user_id: UUID) -> Any:
+    """OAuth client for the user's channel, or the API-key client for public data."""
+    if ctx.youtube_account_client_factory is not None:
+        return await ctx.youtube_account_client_factory(user_id)
+    account_client = await load_youtube_account_client(ctx.pool, ctx.settings, user_id)
+    if account_client is not None:
+        return account_client
+    if ctx.youtube_client_factory is not None:
+        return ctx.youtube_client_factory()
+    if ctx.settings.youtube_configured:
+        return YouTubeClient(ctx.settings)
+    raise PermanentJobError(
+        "YouTube is not connected for this account and YOUTUBE_API_KEY is not set."
+    )
+
+
+def _youtube_read_error(exc: Exception) -> Exception:
+    retryable = bool(getattr(exc, "retryable", False))
+    if retryable:
+        return RuntimeError(str(exc))
+    return PermanentJobError(str(exc))
+
+
+async def handle_publish_content(ctx: WorkerContext, job: dict[str, Any]) -> dict[str, Any]:
+    """Upload a ready render to YouTube and record the published post."""
+    if ctx.storage is None:
+        raise PermanentJobError("Object storage is not configured on the worker host.")
+    payload = job.get("payload") or {}
+    raw_id = payload.get("publication_id")
+    if not raw_id:
+        raise PermanentJobError("Job payload is missing publication_id.")
+    try:
+        publication_id = UUID(str(raw_id))
+    except ValueError as exc:
+        raise PermanentJobError("Job payload has an invalid publication_id.") from exc
+    user_id: UUID = job["user_id"]
+    async with ctx.pool.connection() as conn:
+        publication = await insights_repo.get_publication(conn, user_id, publication_id)
+        if publication is None:
+            raise PermanentJobError("Publication not found.")
+        if publication["status"] in ("published", "canceled"):
+            return {
+                "publication_id": str(publication_id),
+                "skipped": f"publication_{publication['status']}",
+            }
+        render_id = publication.get("render_id")
+        if render_id is None:
+            raise PermanentJobError("The publication has no render to upload.")
+        render = await recreation_repo.get_render(conn, user_id, render_id)
+        if render is None or render["status"] != "ready" or not render.get("output_storage_key"):
+            raise PermanentJobError("The render is not ready to publish.")
+        await insights_repo.update_publication_fields(
+            conn, publication_id, {"status": "publishing", "error": None}
+        )
+
+    await _progress(ctx, job["id"], 10)
+    temp_dir = Path(tempfile.mkdtemp(prefix="ce_publish_"))
+    video_path = temp_dir / "upload.mp4"
+    try:
+        await ctx.storage.download_to_file(str(render["output_storage_key"]), video_path)
+        await _progress(ctx, job["id"], 35)
+        client = await _youtube_account_client_for(ctx, user_id)
+        try:
+            uploaded = await client.upload_video(
+                video_path,
+                title=publication["title"],
+                description=publication.get("description") or "",
+                privacy=publication["privacy"],
+                made_for_kids=bool(publication.get("made_for_kids")),
+            )
+        except YouTubeAccountError as exc:
+            raise _youtube_read_error(exc) from exc
+        finally:
+            closer = getattr(client, "close", None)
+            if closer is not None:
+                await closer()
+    finally:
+        shutil.rmtree(temp_dir, ignore_errors=True)
+
+    now = datetime.now(timezone.utc)
+    async with ctx.pool.connection() as conn:
+        await insights_repo.update_publication_fields(
+            conn,
+            publication_id,
+            {
+                "status": "published",
+                "published_at": now,
+                "external_post_id": uploaded["video_id"],
+                "url": uploaded["url"],
+                "error": None,
+                "metadata": {
+                    **(publication.get("metadata") or {}),
+                    "upload": uploaded.get("raw") or {},
+                },
+            },
+        )
+    await _progress(ctx, job["id"], 100)
+    return {
+        "publication_id": str(publication_id),
+        "external_post_id": uploaded["video_id"],
+        "url": uploaded["url"],
+    }
+
+
+async def handle_collect_performance(
+    ctx: WorkerContext, job: dict[str, Any]
+) -> dict[str, Any]:
+    """Fetch view statistics for published YouTube posts and store snapshots."""
+    payload = job.get("payload") or {}
+    content_raw = payload.get("content_item_id")
+    content_item_id: UUID | None = None
+    if content_raw:
+        try:
+            content_item_id = UUID(str(content_raw))
+        except ValueError as exc:
+            raise PermanentJobError("Job payload has an invalid content_item_id.") from exc
+    platform = str(payload.get("platform") or "youtube")
+    user_id: UUID = job["user_id"]
+    async with ctx.pool.connection() as conn:
+        publications = await insights_repo.list_published_publications(
+            conn, user_id, content_item_id=content_item_id, platform=platform
+        )
+    if not publications:
+        return {"publications": 0, "snapshots": 0}
+    video_ids = [str(pub["external_post_id"]) for pub in publications if pub.get("external_post_id")]
+    await _progress(ctx, job["id"], 20)
+    stats: dict[str, dict[str, Any]] = {}
+    client = await _youtube_read_client(ctx, user_id)
+    try:
+        for start in range(0, len(video_ids), 50):
+            chunk = video_ids[start : start + 50]
+            try:
+                stats.update(await client.fetch_video_statistics(chunk))
+            except (YouTubeAccountError, YouTubeError) as exc:
+                raise _youtube_read_error(exc) from exc
+    finally:
+        closer = getattr(client, "close", None)
+        if closer is not None:
+            await closer()
+    await _progress(ctx, job["id"], 70)
+    now = datetime.now(timezone.utc)
+    snapshots = 0
+    async with ctx.pool.connection() as conn:
+        for publication in publications:
+            stat = stats.get(str(publication["external_post_id"]))
+            if stat is None:
+                continue
+            views = stat.get("views")
+            likes = stat.get("likes")
+            comments = stat.get("comments")
+            rate = insights_service.engagement_rate(views, likes, comments, None, None)
+            await insights_repo.insert_performance(
+                conn,
+                user_id,
+                content_item_id=publication["content_item_id"],
+                platform=platform,
+                platform_post_id=str(publication["external_post_id"]),
+                url=publication.get("url"),
+                published_at=publication.get("published_at"),
+                captured_at=now,
+                views=views,
+                likes=likes,
+                comments=comments,
+                shares=None,
+                saves=None,
+                engagement_rate=rate,
+                source="youtube" if platform == "youtube" else "other",
+                raw_metrics=stat.get("raw") or {},
+            )
+            snapshots += 1
+    await _progress(ctx, job["id"], 100)
+    return {"publications": len(publications), "snapshots": snapshots}
+
+
+async def handle_sync_comments(ctx: WorkerContext, job: dict[str, Any]) -> dict[str, Any]:
+    """Fetch comment threads for published YouTube posts and upsert them."""
+    payload = job.get("payload") or {}
+    content_raw = payload.get("content_item_id")
+    content_item_id: UUID | None = None
+    if content_raw:
+        try:
+            content_item_id = UUID(str(content_raw))
+        except ValueError as exc:
+            raise PermanentJobError("Job payload has an invalid content_item_id.") from exc
+    user_id: UUID = job["user_id"]
+    async with ctx.pool.connection() as conn:
+        publications = await insights_repo.list_published_publications(
+            conn, user_id, content_item_id=content_item_id, platform="youtube"
+        )
+    if not publications:
+        return {"publications": 0, "comments": 0}
+    client = await _youtube_read_client(ctx, user_id)
+    total = 0
+    try:
+        for index, publication in enumerate(publications):
+            try:
+                comments = await client.list_comments(
+                    str(publication["external_post_id"]),
+                    max_results=ctx.settings.comments_sync_max_results,
+                )
+            except (YouTubeAccountError, YouTubeError) as exc:
+                raise _youtube_read_error(exc) from exc
+            async with ctx.pool.connection() as conn:
+                for comment in comments:
+                    await insights_repo.upsert_comment(
+                        conn,
+                        user_id,
+                        publication_id=publication["id"],
+                        content_item_id=publication["content_item_id"],
+                        platform="youtube",
+                        platform_comment_id=comment["platform_comment_id"],
+                        platform_parent_id=comment.get("platform_parent_id")
+                        or str(publication["external_post_id"]),
+                        author_name=comment.get("author_name"),
+                        author_channel_id=comment.get("author_channel_id"),
+                        text=comment["text"],
+                        like_count=comment.get("like_count"),
+                        published_at=comment.get("published_at"),
+                        metadata=comment.get("metadata") or {},
+                    )
+                    total += 1
+            progress = int(15 + (index + 1) / len(publications) * 75)
+            await _progress(ctx, job["id"], progress)
+    finally:
+        closer = getattr(client, "close", None)
+        if closer is not None:
+            await closer()
+    return {"publications": len(publications), "comments": total}
+
+
 HANDLERS = {
     "ingest_footage": handle_ingest_footage,
     "transcribe_footage": handle_transcribe_footage,
@@ -1899,4 +2155,7 @@ HANDLERS = {
     "match_footage": handle_match_footage,
     "render_video": handle_render_video,
     "sync_creator": handle_sync_creator,
+    "publish_content": handle_publish_content,
+    "collect_performance": handle_collect_performance,
+    "sync_comments": handle_sync_comments,
 }

@@ -5,8 +5,10 @@ import psycopg
 EXPECTED_TABLES = {
     "brand_assets",
     "brand_kits",
+    "content_comments",
     "content_items",
     "content_performance",
+    "content_publications",
     "creator_videos",
     "creators",
     "edit_blueprints",

@@ -138,17 +138,28 @@ async def google_drive_callback(
     pool = get_pool(request)
     if pool is None:
         return RedirectResponse(f"{frontend}/footage?drive=error", status_code=302)
+    provider = google_drive.GOOGLE_DRIVE_PROVIDER
+    redirect_path = "/footage?drive"
     try:
-        user_id = google_drive.verify_oauth_state(settings, state)
+        state_payload = google_drive.verify_oauth_state_payload(settings, state)
+        user_id = state_payload["user_id"]
+        provider = state_payload["provider"]
+        if provider == google_drive.YOUTUBE_PROVIDER:
+            redirect_path = "/insights?youtube"
+            scopes = google_drive.YOUTUBE_SCOPES
+        elif provider == google_drive.GOOGLE_DRIVE_PROVIDER:
+            scopes = google_drive.DRIVE_SCOPES
+        else:
+            raise google_drive.DriveError("Unknown OAuth provider.")
         token_response = await google_drive.exchange_code(settings, code)
-        bundle = google_drive.token_bundle(token_response)
-        userinfo = await google_drive.fetch_userinfo(bundle["access_token"])
+        bundle = google_drive.token_bundle(token_response, default_scopes=scopes)
+        userinfo = await google_drive.fetch_userinfo(bundle["access_token"], settings)
         encrypted = google_drive.encrypt_tokens(settings, bundle)
         async with pool.connection() as conn:
             await integrations_repo.upsert_integration_with_secret(
                 conn,
                 user_id,
-                google_drive.GOOGLE_DRIVE_PROVIDER,
+                provider,
                 account_label=userinfo.get("email"),
                 scopes=bundle["scopes"],
                 expires_at=google_drive.parse_iso_datetime(bundle["expires_at"]),
@@ -156,9 +167,9 @@ async def google_drive_callback(
                 metadata={"name": userinfo.get("name")},
             )
     except Exception as exc:  # noqa: BLE001 - never leak details in the redirect
-        logger.warning("Google Drive OAuth callback failed: %s", type(exc).__name__)
-        return RedirectResponse(f"{frontend}/footage?drive=error", status_code=302)
-    return RedirectResponse(f"{frontend}/footage?drive=connected", status_code=302)
+        logger.warning("Google OAuth callback failed: %s", type(exc).__name__)
+        return RedirectResponse(f"{frontend}{redirect_path}=error", status_code=302)
+    return RedirectResponse(f"{frontend}{redirect_path}=connected", status_code=302)
 
 
 @router.delete(
@@ -176,6 +187,24 @@ async def disconnect_google_drive(
         )
     if row is None:
         raise APIError(status_code=404, code="not_found", message="Google Drive is not connected.")
+    return IntegrationOut.model_validate(row)
+
+
+@router.delete(
+    "/integrations/youtube",
+    response_model=IntegrationOut,
+    summary="Disconnect YouTube and delete stored tokens",
+)
+async def disconnect_youtube(
+    user: AuthUser = Depends(get_current_user),
+    pool: AsyncConnectionPool = Depends(require_database_pool),
+) -> IntegrationOut:
+    async with pool.connection() as conn:
+        row = await integrations_repo.disconnect_integration(
+            conn, user.id, google_drive.YOUTUBE_PROVIDER
+        )
+    if row is None:
+        raise APIError(status_code=404, code="not_found", message="YouTube is not connected.")
     return IntegrationOut.model_validate(row)
 
 
