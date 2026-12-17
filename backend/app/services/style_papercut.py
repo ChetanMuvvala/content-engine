@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import html
 import json
+import math
 import subprocess
 import zipfile
 from pathlib import Path
@@ -83,7 +84,11 @@ def _word_size(text: str, base: int, *, condensed: bool = False) -> int:
     return int(base * 0.56)
 
 
-def _shot_sequence(duration: float) -> list[str]:
+def _shot_sequence(duration: float, *, full: bool = False) -> list[str]:
+    if full and duration > 4.0:
+        count = max(4, int(math.ceil(duration / 2.0)))
+        pattern = ("talk", "paper", "talk", "grid")
+        return [pattern[index % len(pattern)] for index in range(count)]
     if duration >= 3.0:
         return ["talk", "paper", "talk", "grid"]
     if duration >= 2.0:
@@ -257,6 +262,7 @@ def build_plan(
     duration: float,
     *,
     clip_start: float = 0.0,
+    full: bool = False,
 ) -> dict[str, Any]:
     """Build a deterministic 4 s Papercut plan from clip word timestamps."""
     if duration <= 0.2:
@@ -268,7 +274,7 @@ def build_plan(
             "Wait for transcription to finish, then try again."
         )
 
-    kinds = _shot_sequence(duration)
+    kinds = _shot_sequence(duration, full=full)
     cuts = _cuts(kinds, cleaned, duration)
     shots: list[dict[str, Any]] = []
     impacts: list[list[float]] = []
@@ -767,9 +773,10 @@ def render_clip(
     has_audio: bool,
     settings: Settings,
     progress_callback: Any | None = None,
+    full: bool = False,
     **_kwargs: Any,
 ) -> dict[str, Any]:
-    plan = build_plan(words, duration, clip_start=start_seconds)
+    plan = build_plan(words, duration, clip_start=start_seconds, full=full)
 
     def compose(comp: Path, render_plan: dict[str, Any]) -> None:
         _compose_comp(

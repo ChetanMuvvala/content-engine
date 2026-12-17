@@ -514,8 +514,10 @@ def build_plan(
     duration: float,
     *,
     clip_start: float = 0.0,
+    full: bool = False,
 ) -> dict[str, Any]:
     """Build the deterministic Cortex plan for a clip of ``duration`` seconds."""
+    del full
     if duration <= 0.2:
         raise style_kit.StylePlanError("The video is too short for a Cortex preview.")
     cleaned = style_kit.clean_words(words, clip_start=clip_start, duration=duration)
@@ -901,11 +903,12 @@ def render_clip(
     has_audio: bool,
     settings: Settings,
     progress_callback: Any | None = None,
+    full: bool = False,
     **kwargs: Any,
 ) -> dict[str, Any]:
     """Render a real Cortex preview clip with numpy/OpenCV/PIL and FFmpeg."""
     del kwargs
-    plan = build_plan(words, duration, clip_start=start_seconds)
+    plan = build_plan(words, duration, clip_start=start_seconds, full=full)
     target_w = width if width and width > 0 else DW
     target_h = height if height and height > 0 else DH
 

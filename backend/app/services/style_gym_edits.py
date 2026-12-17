@@ -857,37 +857,66 @@ def render_clip(
         )
         report(25)
 
-        # Read the base frames each shot needs (its length plus any incoming flash room).
-        shot_frames: dict[int, list[np.ndarray]] = {}
-        for index, shot in enumerate(plan["shots"]):
+        # Read a shot's base frames only while it is on screen (keeps long edits small).
+        shot_windows: list[tuple[float, int]] = []
+        for shot in plan["shots"]:
             start_frame = int(round(float(shot["at"]) * FPS))
             end_frame = int(round(float(shot["end"]) * FPS))
             length_frames = max(1, end_frame - start_frame)
-            tail = FLASH_FRAMES + 2
             src = float(shot.get("src") or 0.0)
             src = min(src, max(0.0, proxy_duration - length_frames / FPS - 0.1))
-            shot_frames[index] = _read_shot_frames(
-                proxy,
-                start_seconds=src,
-                count=length_frames + tail,
-                width=W,
-                height=H,
-                ffmpeg_binary=settings.ffmpeg_binary,
-            )
+            shot_windows.append((src, length_frames + FLASH_FRAMES + 2))
 
-        # All frames for the plate pool (keep memory small: one frame per shot plus ends).
-        proxy_frames: list[list[np.ndarray]] = []
-        for frames in shot_frames.values():
-            proxy_frames.append([frames[0], frames[len(frames) // 2], frames[-1]])
+        # Small plate pool drawn from the start, middle and end of the clip.
+        plate_frames: list[np.ndarray] = []
+        for at in (
+            0.0,
+            max(0.0, proxy_duration / 2.0 - 0.05),
+            max(0.0, proxy_duration - 0.2),
+        ):
+            plate_frames.extend(
+                _read_shot_frames(
+                    proxy,
+                    start_seconds=at,
+                    count=1,
+                    width=W,
+                    height=H,
+                    ffmpeg_binary=settings.ffmpeg_binary,
+                )
+            )
         renderer = _FrameRenderer(
             width=W,
             height=H,
             plan=plan,
-            proxy_frames=proxy_frames,
+            proxy_frames=[plate_frames],
             word_font=word_font,
         )
-        for index, frames in shot_frames.items():
-            renderer.set_shot_frames(index, frames)
+        cached_frames: dict[int, list[np.ndarray]] = {}
+
+        def ensure_frames(index: int) -> None:
+            if index < 0 or index >= len(shot_windows):
+                return
+            wanted = {index}
+            if index > 0:
+                wanted.add(index - 1)
+            for old in list(cached_frames):
+                if old not in wanted:
+                    cached_frames.pop(old, None)
+            for needed in sorted(wanted):
+                if needed in cached_frames:
+                    continue
+                src, count = shot_windows[needed]
+                frames = _read_shot_frames(
+                    proxy,
+                    start_seconds=src,
+                    count=count,
+                    width=W,
+                    height=H,
+                    ffmpeg_binary=settings.ffmpeg_binary,
+                )
+                cached_frames[needed] = frames
+                renderer.set_shot_frames(needed, frames)
+
         report(45)
 
         picture = tmpdir / "picture.mp4"
@@ -932,6 +961,7 @@ def render_clip(
         try:
             assert encoder.stdin is not None
             for t in range(frames_total):
+                ensure_frames(renderer._shot_index(t))
                 frame = renderer.render_frame(t)
                 encoder.stdin.write(np.ascontiguousarray(frame).tobytes())
                 if t % 30 == 0:

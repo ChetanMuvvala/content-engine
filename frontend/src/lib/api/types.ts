@@ -768,6 +768,40 @@ export interface StylePreviewJobResponse {
   job: Job;
 }
 
+export interface StyleEdit {
+  id: string;
+  user_id: string;
+  project_id: string;
+  footage_id: string;
+  style_id: string;
+  song_id: string | null;
+  job_id: string | null;
+  title: string;
+  options: Record<string, string>;
+  cut_dead_space: boolean;
+  status: StylePreviewStatus;
+  progress: number;
+  storage_key: string | null;
+  duration_seconds: number | null;
+  width: number | null;
+  height: number | null;
+  plan: Record<string, unknown>;
+  error: string | null;
+  created_at: string;
+  updated_at: string;
+  job: JobBrief | null;
+}
+
+export interface StyleEditJobResponse {
+  edit: StyleEdit;
+  job: Job;
+}
+
+export interface StyleEditListResponse {
+  items: StyleEdit[];
+  total: number;
+}
+
 export type StyleSongStatus = "uploading" | "ready" | "failed";
 
 export interface StyleSong {

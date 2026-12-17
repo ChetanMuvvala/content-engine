@@ -364,7 +364,11 @@ def _face_scene(
 
 
 def build_plan(
-    words: Iterable[dict[str, Any]], duration: float, *, clip_start: float = 0.0
+    words: Iterable[dict[str, Any]],
+    duration: float,
+    *,
+    clip_start: float = 0.0,
+    full: bool = False,
 ) -> dict[str, Any]:
     """Build the deterministic Eclipse plan for a clip of ``duration`` seconds."""
     if duration <= 0.2:
@@ -376,9 +380,20 @@ def build_plan(
             "Wait for transcription to finish, then try again."
         )
 
-    count = 1 if duration < 1.8 else 2 if duration < 3.2 else 3
+    if full and duration > 4.0:
+        count = max(3, int(round(duration / 2.2)))
+    else:
+        count = 1 if duration < 1.8 else 2 if duration < 3.2 else 3
     times = _scene_times(cleaned, duration, count)
-    kinds = _LAYOUTS.get(len(times), _LAYOUTS[3])
+    if full and len(times) > 3:
+        if len(times) % 2 == 1:
+            pattern = ["poster" if index % 2 == 0 else "face" for index in range(len(times))]
+        else:
+            pattern = ["face" if index % 2 == 0 else "poster" for index in range(len(times))]
+        pattern[-1] = "poster_end"
+        kinds = tuple(pattern)
+    else:
+        kinds = _LAYOUTS.get(len(times), _LAYOUTS[3])
     used_art: set[str] = set()
     fallback: list[dict[str, Any]] = []
     scenes: list[dict[str, Any]] = []
@@ -578,10 +593,11 @@ def render_clip(
     has_audio: bool,
     settings: Settings,
     progress_callback: Any | None = None,
+    full: bool = False,
     **_kwargs: Any,
 ) -> dict[str, Any]:
     """Render a real Eclipse clip with the kit template and HyperFrames."""
-    plan = build_plan(words, duration, clip_start=start_seconds)
+    plan = build_plan(words, duration, clip_start=start_seconds, full=full)
 
     def report(value: int) -> None:
         if progress_callback is not None:

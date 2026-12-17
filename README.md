@@ -318,6 +318,10 @@ use manual performance snapshots for those platforms.
 | POST | `/api/v1/styles/{id}/previews` | Queue or regenerate a 4 s live preview on a ready footage clip with word timestamps; Gym Edits and Vlog Edits need `song_id` and optional `options` (`word` / `title` / `place`) |
 | GET | `/api/v1/style-previews/{preview_id}` | Preview status, progress, dimensions, plan and error |
 | GET | `/api/v1/style-previews/{preview_id}/video` | Redirect to a short-lived signed MP4 URL when the preview is ready |
+| POST | `/api/v1/styles/{id}/edits` | Queue a full-length style edit on a ready clip; talking-head styles need word timestamps, Gym Edits and Vlog Edits need `song_id`, and an optional `song_id` on a talking-head style adds a ducked music bed; `cut_dead_space` defaults true and `options` match previews |
+| GET | `/api/v1/style-edits?project_id=` | List recent full-length style edits for a project |
+| GET | `/api/v1/style-edits/{edit_id}` | Full edit status, progress, dimensions, plan and error |
+| GET | `/api/v1/style-edits/{edit_id}/video` | Redirect to a short-lived signed MP4 URL when the full edit is ready |
 | POST | `/api/v1/style-songs` | Start a song upload (presigned PUT target for MP3, WAV, M4A, AAC, OGG or FLAC, up to 60 MB) |
 | POST | `/api/v1/style-songs/{song_id}/complete` | Check the uploaded song, analyze BPM, beats and downbeats, mark it ready |
 | GET | `/api/v1/style-songs/{song_id}` | Song status, duration, BPM and beat grid |
@@ -341,7 +345,29 @@ The preview engines are a v1: no ML person matte (they use CSS masks or
 full-frame flashes), landscape and square clips letterbox the vertical kit
 layouts (HyperFrames is responsive), and Cortex, Eclipse and Lightbox use
 simplified card scenes. Song beat detection needs FFmpeg; the song migration
-is `20261217000010_phase9_style_songs.sql`.
+is `20261217000010_phase9_style_songs.sql`. The full-edit migration is
+`20261217000011_phase9_style_edits.sql`.
+
+Full-length edits run in the worker job `render_style_edit` and save to
+`style_edits` (migration `20261217000011_phase9_style_edits.sql`). For a
+talking-head style, the worker builds enabled cleanup cuts from word timestamps
+(stutters, filler, pauses), cuts and fixes the audio with FFmpeg, remaps the
+remaining words onto the cleaned timeline, then renders the whole clip with the
+style engine in full mode (`full=True`). Papercut cycles talk/paper/grid shots,
+Skylight alternates aroll/chart scenes, Eclipse cycles poster/face scenes,
+Lightbox repeats its spotlight scene between face beats, Amethyst repeats its
+poster scenes, HyperFrames adds a new card every ~2.5 s, Graphite covers the
+clip with its talk/card plan, and Cortex keeps its opening card plus captions to
+the end. The edit canvas is 1080x1920 for portrait, 1920x1080 for landscape and
+1080x1080 for square clips. If a song is chosen for a talking-head edit, the
+worker loops it from a downbeat and mixes it under the voice with a sidechain
+compressor. Gym Edits and Vlog Edits render the clip cut on the song's beat for
+the full length (the shorter of the clip and the song). Full edits are capped at
+90 seconds (`STYLE_EDIT_MAX_SECONDS`). The Content style menu shows a
+**Full-length edit** card with the cut-dead-space toggle, optional music bed,
+progress, a video player, an MP4 download and the recent full edits for the
+project. Web B-roll fetching and generated animations are not used; full edits
+reuse the kit's own textures, type and objects.
 
 ### Talking-head cleanup (Phase 9)
 
@@ -364,16 +390,18 @@ and Vlog Edits, add a song you own first (the menu shows the filename, BPM, beat
 count and duration), and optionally set the big word or title and place name.
 The References page shows a **Named style recipe** card for an analyzed
 blueprint; **Open in style menu** goes to `/content?style=<id>` and preselects
-that style. Deleting a footage clip also removes its stored style previews.
-Full-length renders from the style engines, the full beat editor and a
-full-length reference render with measured params are not built yet.
+that style. Deleting a footage clip also removes its stored style previews and
+full edits. Full-length style edits are built (v1). The full beat editor
+(manual BPM and beat edits), web B-roll generation and a full-length reference
+render that applies measured params are not built yet.
 
 The dashboard serves footage, reference and render thumbnails and previews through
 authenticated Next.js routes: `GET /api/footage/{id}/thumbnail`,
 `GET /api/footage/{id}/proxy`, `GET /api/references/{id}/thumbnail`,
 `GET /api/references/{id}/proxy`, `GET /api/renders/{id}/video`,
-`GET /api/renders/{id}/thumbnail`, `GET /api/brand-assets/{id}` and
-`GET /api/style-previews/{previewId}/video`.
+`GET /api/renders/{id}/thumbnail`, `GET /api/brand-assets/{id}`,
+`GET /api/style-previews/{previewId}/video` and
+`GET /api/style-edits/{editId}/video`.
 Research thumbnails and avatars load from public YouTube image URLs.
 
 ## Checks
@@ -388,7 +416,7 @@ TEST_DATABASE_URL="postgresql://postgres:<password>@<host>:5432/postgres" \
   .venv/bin/python -m pytest -q
 ```
 
-Last results in this workspace: backend 134 passed and 6 skipped (140 tests
+Last results in this workspace: backend 140 passed and 6 skipped (146 tests
 collected; skipped tests need live-render flags or external services); frontend
 typecheck, lint and production build passed; live API + worker pipeline and
 browser E2E passed against the hosted Supabase project (including real Gemini
@@ -396,10 +424,16 @@ clip suggestions and vision reference analysis, FFmpeg clip extraction,
 blueprint versioning and rename, Phase 9 talking-head cleanup plan review and
 cleaned-clip render, real 4 s live previews for all 10 styles through the live
 API + worker (540x960, 4.0 s each, video + audio), song upload + beat detection
-(120 BPM, 24 beats) and Gym Edits / Vlog Edits previews, browser check of the
-style menu (all 10 cards built, Gym Edits song gate, song upload from the UI,
-Gym Edits and Papercut live previews with no console errors), and the blueprint
-Named style recipe card with `/content?style=gym-edits` preselection), Phase 5
+(120 BPM, 24 beats) and Gym Edits / Vlog Edits previews, full-length style
+edits for all 10 styles through the live API + worker (1080x1920; talking-head
+edits 8.03 s after cutting 2 dead-space sections and remapping words, with a
+ducked music bed where a song was given; Gym Edits and Vlog Edits 10.0 s cut on
+the beat; all with video + audio), browser check of the style menu (all 10
+cards built, Gym Edits song gate, song upload from the UI, Gym Edits and
+Papercut live previews with no console errors, full-edit card rendering a
+Papercut edit in the browser at 1080x1920, playback, MP4 download and recent
+edits list), and the blueprint Named style recipe card with
+`/content?style=gym-edits` preselection), Phase 5
 footage matching with real embeddings and FFmpeg preview/final renders,
 Phase 6 research/saved flows against a local YouTube-API-compatible mock
 server, Phase 7 Brand Kit uploads, studio edits and branded renders with

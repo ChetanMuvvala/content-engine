@@ -98,8 +98,43 @@ def _pick_card_words(words: list[dict[str, Any]], split: float) -> list[dict[str
     return card_words
 
 
+def _card_for(
+    card_words: list[dict[str, Any]], *, on: float, off: float, kicker: str
+) -> dict[str, Any] | None:
+    headline_words = card_words[:2]
+    if not headline_words or off <= on:
+        return None
+    key_index = style_kit.pick_keyword(headline_words)
+    headline: list[list[Any]] = []
+    for word_index, word in enumerate(headline_words):
+        entry: list[Any] = [word["text"]]
+        if word_index == key_index:
+            entry.append(True)
+        headline.append(entry)
+    sub_words = card_words[2:4]
+    sub = [[word["text"]] for word in sub_words]
+    seed = len(headline_words[0]["token"]) % 4
+    meter = [
+        round(0.92 - seed * 0.03, 2),
+        round(0.68 - seed * 0.02, 2),
+        round(0.44 + seed * 0.02, 2),
+    ]
+    return {
+        "on": round(on, 3),
+        "off": round(off, 3),
+        "kicker": kicker,
+        "headline": headline,
+        "sub": sub,
+        "meter": meter,
+    }
+
+
 def build_plan(
-    words: Iterable[dict[str, Any]], duration: float, *, clip_start: float = 0.0
+    words: Iterable[dict[str, Any]],
+    duration: float,
+    *,
+    clip_start: float = 0.0,
+    full: bool = False,
 ) -> dict[str, Any]:
     """Build the deterministic HyperFrames style plan for a clip."""
     if duration <= 0.2:
@@ -127,35 +162,42 @@ def build_plan(
     groups = _group_words(cleaned, duration)
 
     cards: list[dict[str, Any]] = []
-    if duration - split >= 0.5:
-        card_words = _pick_card_words(cleaned, split)
-        headline_words = card_words[:2]
-        if headline_words:
-            key_index = style_kit.pick_keyword(headline_words)
-            headline: list[list[Any]] = []
-            for word_index, word in enumerate(headline_words):
-                entry: list[Any] = [word["text"]]
-                if word_index == key_index:
-                    entry.append(True)
-                headline.append(entry)
-            sub_words = card_words[2:4]
-            sub = [[word["text"]] for word in sub_words]
-            seed = len(headline_words[0]["token"]) % 4
-            meter = [
-                round(0.92 - seed * 0.03, 2),
-                round(0.68 - seed * 0.02, 2),
-                round(0.44 + seed * 0.02, 2),
+    if full:
+        kickers = ["ONE IDEA", "KEY POINT", "NEXT STEP", "REMEMBER"]
+        cursor = split
+        while duration - cursor >= 0.45:
+            target = cursor + 2.5
+            if target < duration - 0.4:
+                end = style_kit.snap_to_word(
+                    cleaned,
+                    target,
+                    lower=min(cursor + 1.5, duration - 0.3),
+                    upper=min(duration, target + 0.35),
+                )
+                end = round(min(max(end, cursor + 0.6), duration), 3)
+            else:
+                end = round(duration, 3)
+            pool = [
+                word for word in cleaned if cursor - 0.02 <= word["start"] < end - 0.02
             ]
-            cards.append(
-                {
-                    "on": round(split, 3),
-                    "off": round(duration, 3),
-                    "kicker": "ONE IDEA",
-                    "headline": headline,
-                    "sub": sub,
-                    "meter": meter,
-                }
-            )
+            if not pool:
+                pool = [
+                    word for word in cleaned if word["start"] < end
+                ][-4:] or cleaned[-4:]
+            card = _card_for(pool, on=cursor, off=end, kicker=kickers[len(cards) % len(kickers)])
+            if card is not None:
+                cards.append(card)
+            if end <= cursor:
+                break
+            cursor = end
+        if cards and float(cards[-1]["off"]) < duration:
+            cards[-1]["off"] = round(duration, 3)
+    elif duration - split >= 0.5:
+        card = _card_for(
+            _pick_card_words(cleaned, split), on=split, off=duration, kicker="ONE IDEA"
+        )
+        if card is not None:
+            cards.append(card)
 
     return {
         "dur": round(duration, 3),
@@ -191,10 +233,11 @@ def render_clip(
     has_audio: bool,
     settings: Settings,
     progress_callback: Any | None = None,
+    full: bool = False,
     **_kwargs: Any,
 ) -> dict[str, Any]:
     """Render a real HyperFrames style clip with muted footage and voice audio."""
-    plan = build_plan(words, duration, clip_start=start_seconds)
+    plan = build_plan(words, duration, clip_start=start_seconds, full=full)
     template = _template_comp()
     if not template.is_dir():
         raise style_kit.StyleRenderError(

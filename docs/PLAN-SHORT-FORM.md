@@ -74,7 +74,21 @@ Build order:
    duration. Gym Edits and Vlog Edits cut a 4 s preview from the chosen clip on
    that beat, with optional big word or title/place options. A full-length beat
    editor/render is not built yet.
-7. **Done (v1):** Reference-video style recipe (Phase 10 start). The
+7. **Done (v1):** Full-length style edits. The worker job `render_style_edit`
+   implements the four-part short-form method inside the app: it cuts dead
+   space from word timestamps (stutters, filler, pauses) with FFmpeg and audio
+   repair, remaps the words onto the cleaned timeline, renders the complete
+   style plan (`full=True`) across the whole clip in the chosen named style,
+   and mixes an optional user song under the voice with a sidechain compressor
+   for talking-head styles. Gym Edits and Vlog Edits render full length cut on
+   the song's beat. Edits save to `style_edits` (migration
+   `20261217000011_phase9_style_edits.sql`), are capped at 90 s, and the Content
+   style menu shows the cut-dead-space toggle, optional music bed, progress,
+   video player, MP4 download and recent project edits. Limits: no web B-roll
+   fetching or generated animations (kit textures, type and objects are used),
+   no ML person matte, and the music is a user-owned song picked by the user (no
+   mood library or automatic track picker yet).
+8. **Done (v1):** Reference-video style recipe (Phase 10 start). The
    deterministic `style_recipes.py` maps a measured blueprint to the closest
    named style with reasons, measured params and alternates. The API serves
    `GET /api/v1/edit-blueprints/{blueprint_id}/style-recipe`; the References
@@ -245,8 +259,10 @@ blueprint: cut length, caption style, zoom, grade, beat and SFX timing.
 
 Current state (Step 7 v1): `style_recipes.py` does the deterministic mapping,
 the API returns the recipe with measured numbers, and the blueprint panel links
-to the preselected style in the Content menu. Applying those measured numbers
-to a full-length render through the style engines is still open.
+to the preselected style in the Content menu. Full-length style edits can now
+render the whole clip in any of the 10 named styles; applying the measured
+recipe numbers (cut length, zoom, grade, beat/SFX timing) to that full render is
+still open.
 
 The user holds the licenses for the style kits. Port their mechanics and assets
 into the backend; do not install the skills into Claude Code or `~/.gym-edits`.
@@ -318,7 +334,8 @@ cached model in the worker and a short preview before a full render.
 4. Phase 9c: B-roll library -> script/voice track -> word-level captions ->
    auto edit -> Gym and Vlog beat editor against the sample MP4s -> Studio UI ->
    live + browser check and docs. **Gym/Vlog song upload + beat detection + 4 s
-   previews done (v1); full beat editor and Studio UI open.**
+   previews and full-length style edits done (v1); B-roll library, script/voice
+   track and full beat editor open.**
 5. Phase 10: reference style profile -> recreate with any named style ->
    review notes -> live + browser check and docs. **Style recipe + menu
    preselection done (v1); full-length recreate render open.**

@@ -25,6 +25,7 @@ from app.db.repositories import jobs as jobs_repo
 from app.db.repositories import recreation as recreation_repo
 from app.db.repositories import references as references_repo
 from app.db.repositories import research as research_repo
+from app.db.repositories import style_edits as style_edits_repo
 from app.db.repositories import style_previews as style_previews_repo
 from app.db.repositories import style_songs as style_songs_repo
 from app.schemas.recreation import ContentMatches, MatchCandidate, MatchSegment
@@ -32,7 +33,7 @@ from app.schemas.references import BlueprintDocument
 from app.services import audio_analysis, frame_analysis
 from app.services import brand as brand_service
 from app.services import clips as clips_service
-from app.services import gemini, google_drive, graphite, media, style_engines, style_kit, transcription
+from app.services import gemini, google_drive, graphite, media, style_edit, style_engines, style_kit, transcription
 from app.services import styles as styles_service
 from app.services import insights as insights_service
 from app.services import recreation as recreation_service
@@ -1063,6 +1064,235 @@ async def handle_render_style_preview(ctx: WorkerContext, job: dict[str, Any]) -
         "width": result["width"],
         "height": result["height"],
         "size_bytes": result["size_bytes"],
+    }
+
+
+async def handle_render_style_edit(ctx: WorkerContext, job: dict[str, Any]) -> dict[str, Any]:
+    """Render a full-length style edit with dead-space cuts and an optional music bed."""
+    settings = ctx.settings
+    payload = job.get("payload") or {}
+    raw_edit_id = payload.get("edit_id")
+    if not raw_edit_id:
+        raise PermanentJobError("Job payload is missing edit_id.")
+    try:
+        edit_id = UUID(str(raw_edit_id))
+    except ValueError as exc:
+        raise PermanentJobError("Job payload has an invalid edit_id.") from exc
+    if ctx.storage is None:
+        raise PermanentJobError("Object storage is not configured on the worker host.")
+    user_id: UUID = job["user_id"]
+
+    async with ctx.pool.connection() as conn:
+        edit = await style_edits_repo.get_edit(conn, user_id, edit_id)
+        if edit is None:
+            raise PermanentJobError("Style edit not found.")
+        source = await footage_repo.get_asset(conn, user_id, edit["footage_id"])
+        if source is None:
+            raise PermanentJobError("The footage for this style edit was not found.")
+        if source["status"] != "ready":
+            raise PermanentJobError("Wait until the video is ready before editing a style.")
+        segments = await footage_repo.list_segments(conn, user_id, edit["footage_id"])
+        song = None
+        raw_song_id = payload.get("song_id") or edit.get("song_id")
+        if raw_song_id:
+            try:
+                song = await style_songs_repo.get_song(conn, user_id, UUID(str(raw_song_id)))
+            except ValueError:
+                song = None
+
+    style_id = edit["style_id"]
+    if not style_engines.engine_available(style_id):
+        raise PermanentJobError("This style edit engine is not implemented yet.")
+    try:
+        style = styles_service.get_style(style_id)
+    except styles_service.StyleNotFound as exc:
+        raise PermanentJobError("Style not found.") from exc
+    is_music_style = style.family.value == "tof"
+    if is_music_style and (
+        song is None or song.get("status") != "ready" or not song.get("beats")
+    ):
+        raise PermanentJobError("This style needs a ready song. Upload a song and try again.")
+    if not is_music_style and song is not None and song.get("status") != "ready":
+        raise PermanentJobError("Wait until the song finishes analyzing before editing a style.")
+
+    words = style_edit.collect_words(segments)
+    source_duration = float(source.get("duration_seconds") or 0.0)
+    duration = source_duration
+    if is_music_style and song is not None:
+        song_duration = float(song.get("duration_seconds") or 0.0)
+        if song_duration > 0:
+            duration = min(source_duration, song_duration)
+    if duration < 1.0:
+        raise PermanentJobError(
+            "This clip is too short for a full style edit. Use a clip over 1 second."
+        )
+    if duration > float(settings.style_edit_max_seconds) + 0.05:
+        raise PermanentJobError(
+            f"Full style edits support clips up to {float(settings.style_edit_max_seconds):g} seconds."
+        )
+    width, height = style_edit.edit_canvas(source.get("width"), source.get("height"))
+
+    async def mark(progress: int, **fields: Any) -> None:
+        await _progress(ctx, job["id"], progress)
+        async with ctx.pool.connection() as conn:
+            await style_edits_repo.update_edit_fields(
+                conn, edit_id, {"progress": progress, **fields}
+            )
+
+    await mark(5, status="processing", error=None)
+    source_meta = dict(source.get("metadata") or {})
+    has_audio = bool(source_meta.get("has_audio", True))
+    cut_dead_space = bool(payload.get("cut_dead_space", edit.get("cut_dead_space", True)))
+    music_start = 0.0
+
+    with tempfile.TemporaryDirectory(prefix="ce_style_edit_") as tmp:
+        tmpdir = Path(tmp)
+        source_media = tmpdir / "source"
+        await _download_original(ctx, source, source_media)
+        await mark(12)
+        music_path: Path | None = None
+        song_meta: dict[str, Any] | None = None
+        if song is not None and song.get("storage_key"):
+            suffix = Path(song.get("filename") or "song").suffix.lower() or ".mp3"
+            music_path = tmpdir / f"song{suffix}"
+            await ctx.storage.download_to_file(song["storage_key"], music_path)
+            song_meta = {
+                "duration_seconds": song.get("duration_seconds"),
+                "bpm": song.get("bpm"),
+                "beats": list(song.get("beats") or []),
+                "downbeats": list(song.get("downbeats") or []),
+            }
+
+        render_source = source_media
+        render_words = words
+        render_duration = duration
+        cleanup_info: dict[str, Any] = {
+            "applied": False,
+            "cuts": [],
+            "removed_seconds": 0.0,
+            "original_duration_seconds": round(duration, 3),
+            "cleaned_duration_seconds": round(duration, 3),
+        }
+        if not is_music_style and cut_dead_space:
+            try:
+                cleanup_plan = style_edit.build_cleanup(source["id"], duration, words)
+            except style_edit.StyleEditError as exc:
+                raise PermanentJobError(str(exc)) from exc
+            cuts = cleanup_plan["cuts"]
+            if cuts:
+                cleaned = tmpdir / "cleaned.mp4"
+                try:
+                    await asyncio.to_thread(
+                        media.clean_and_cut_video,
+                        source_media,
+                        cleaned,
+                        cuts=cuts,
+                        duration_seconds=duration,
+                        has_audio=has_audio,
+                        ffmpeg_binary=settings.ffmpeg_binary,
+                        ffprobe_binary=settings.ffprobe_binary,
+                    )
+                except media.MediaError as exc:
+                    raise PermanentJobError(str(exc)) from exc
+                kept = style_edit.keep_ranges(cuts, duration)
+                render_duration = round(sum(end - start for start, end in kept), 3)
+                if render_duration < style_edit.MIN_EDIT_SECONDS:
+                    raise PermanentJobError(
+                        "This clip has too little speech left after cutting dead space. "
+                        "Turn off Cut dead space and try again."
+                    )
+                render_source = cleaned
+                render_words = style_edit.remap_words(words, kept, render_duration)
+                cleanup_info = {
+                    "applied": True,
+                    "cuts": cuts,
+                    "removed_seconds": cleanup_plan["removed_seconds"],
+                    "original_duration_seconds": round(duration, 3),
+                    "cleaned_duration_seconds": render_duration,
+                }
+        await mark(22)
+
+        output = tmpdir / "edit.mp4"
+        try:
+            result = await asyncio.to_thread(
+                style_engines.render_clip,
+                style_id,
+                render_source,
+                output,
+                words=render_words,
+                duration=render_duration,
+                start_seconds=0.0,
+                width=width,
+                height=height,
+                has_audio=has_audio,
+                settings=settings,
+                music_path=music_path if is_music_style else None,
+                song_meta=song_meta if is_music_style else None,
+                options=dict(edit.get("options") or {}),
+                full=True,
+            )
+        except (style_kit.StylePlanError, style_kit.StyleRenderError) as exc:
+            raise PermanentJobError(str(exc)) from exc
+        await mark(85)
+
+        music_info: dict[str, Any] | None = None
+        if not is_music_style and music_path is not None and song_meta is not None:
+            music_start = style_edit.music_start(song_meta, render_duration)
+            mixed = tmpdir / "mixed.mp4"
+            try:
+                await asyncio.to_thread(
+                    style_edit.mix_music_bed,
+                    output,
+                    mixed,
+                    music_path=music_path,
+                    duration=render_duration,
+                    song_start=music_start,
+                    ffmpeg_binary=settings.ffmpeg_binary,
+                    voice_present=has_audio,
+                )
+            except style_edit.StyleEditError as exc:
+                raise PermanentJobError(str(exc)) from exc
+            output = mixed
+            music_info = {
+                "song_id": str(song["id"]) if song is not None else None,
+                "bpm": song.get("bpm") if song is not None else None,
+                "start_seconds": music_start,
+                "ducked": True,
+            }
+        await mark(92)
+
+        storage_key = edit.get("storage_key") or (
+            f"projects/{source['project_id']}/style-edits/{edit_id}/{style_id}.mp4"
+        )
+        await ctx.storage.upload_bytes(storage_key, output.read_bytes(), "video/mp4")
+
+    plan = dict(result.get("plan") or {})
+    plan["edit_meta"] = {
+        "style_id": style_id,
+        "cut_dead_space": cut_dead_space,
+        "cleanup": cleanup_info,
+        "music": music_info,
+    }
+    await mark(
+        100,
+        status="ready",
+        storage_key=storage_key,
+        duration_seconds=float(result["duration_seconds"]),
+        width=int(result["width"]),
+        height=int(result["height"]),
+        plan=plan,
+        error=None,
+    )
+    return {
+        "edit_id": str(edit_id),
+        "footage_id": str(source["id"]),
+        "style_id": style_id,
+        "duration_seconds": result["duration_seconds"],
+        "width": result["width"],
+        "height": result["height"],
+        "size_bytes": result["size_bytes"],
+        "cleanup": cleanup_info,
+        "music": music_info,
     }
 
 
@@ -2407,6 +2637,7 @@ HANDLERS = {
     "extract_clip": handle_extract_clip,
     "cleanup_footage": handle_cleanup_footage,
     "render_style_preview": handle_render_style_preview,
+    "render_style_edit": handle_render_style_edit,
     "analyze_reference": handle_analyze_reference,
     "match_footage": handle_match_footage,
     "render_video": handle_render_video,

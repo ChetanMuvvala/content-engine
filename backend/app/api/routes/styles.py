@@ -6,7 +6,7 @@ from pathlib import Path
 from typing import Any
 from uuid import UUID, uuid4
 
-from fastapi import APIRouter, Depends, Request, status
+from fastapi import APIRouter, Depends, Query, Request, status
 from fastapi.responses import FileResponse, RedirectResponse
 from psycopg_pool import AsyncConnectionPool
 from pydantic import ValidationError
@@ -21,11 +21,16 @@ from app.core.errors import APIError
 from app.db.repositories import footage as footage_repo
 from app.db.repositories import references as references_repo
 from app.db.repositories import jobs as jobs_repo
+from app.db.repositories import style_edits as style_edits_repo
 from app.db.repositories import style_previews as style_previews_repo
 from app.db.repositories import style_songs as style_songs_repo
 from app.schemas.job import Job
 from app.schemas.references import BlueprintDocument
 from app.schemas.styles import (
+    StyleEdit,
+    StyleEditJobResponse,
+    StyleEditListResponse,
+    StyleEditRequest,
     StyleFamily,
     StyleRecipe,
     StyleListResponse,
@@ -148,6 +153,27 @@ def _preview_not_found() -> APIError:
         status_code=404,
         code="style_preview_not_found",
         message="Style preview not found.",
+    )
+
+
+def _edit_model(row: dict[str, Any], job: dict[str, Any] | None = None) -> StyleEdit:
+    payload = dict(row)
+    if job is not None:
+        payload["job"] = {
+            "id": job["id"],
+            "kind": job["kind"],
+            "status": job["status"],
+            "progress": job["progress"],
+            "error": job["error"],
+        }
+    return StyleEdit.model_validate(payload)
+
+
+def _edit_not_found() -> APIError:
+    return APIError(
+        status_code=404,
+        code="style_edit_not_found",
+        message="Style edit not found.",
     )
 
 
@@ -349,6 +375,235 @@ async def style_preview_video(
             status_code=404,
             code="preview_not_ready",
             message="This style preview is not ready yet.",
+        )
+    try:
+        url = await storage.create_download_url(key, expires_in=300)
+    except StorageError as exc:
+        raise APIError(status_code=503, code="storage_unavailable", message=str(exc)) from exc
+    return RedirectResponse(url, status_code=status.HTTP_307_TEMPORARY_REDIRECT)
+
+
+# ---------------------------------------------------------------------------
+# Full-length style edits
+# ---------------------------------------------------------------------------
+
+
+@router.post(
+    "/styles/{style_id}/edits",
+    response_model=StyleEditJobResponse,
+    status_code=status.HTTP_202_ACCEPTED,
+    summary="Queue a full-length style edit on a footage asset",
+)
+async def create_style_edit(
+    style_id: str,
+    body: StyleEditRequest,
+    request: Request,
+    user: AuthUser = Depends(get_current_user),
+    pool: AsyncConnectionPool = Depends(require_database_pool),
+) -> StyleEditJobResponse:
+    settings = request.app.state.settings
+    try:
+        style = styles_service.get_style(style_id)
+    except styles_service.StyleNotFound as exc:
+        raise _style_not_found() from exc
+    if not style.built:
+        raise APIError(
+            status_code=409,
+            code="style_not_built",
+            message="Full style edits are not built for this style yet.",
+        )
+
+    async with pool.connection() as conn:
+        asset = await footage_repo.get_asset(conn, user.id, body.footage_id)
+        if asset is None:
+            raise APIError(
+                status_code=404,
+                code="footage_not_found",
+                message="Footage asset not found.",
+            )
+        if asset["status"] != "ready":
+            raise APIError(
+                status_code=409,
+                code="footage_not_ready",
+                message="Wait until the video is ready before you edit a style.",
+            )
+        duration = float(asset.get("duration_seconds") or 0.0)
+        if duration < 1.0:
+            raise APIError(
+                status_code=409,
+                code="footage_too_short",
+                message="This clip is too short for a full style edit. Use a clip over 1 second.",
+            )
+        is_music_style = style.family == StyleFamily.tof
+        song = None
+        if is_music_style and body.song_id is None:
+            raise APIError(
+                status_code=409,
+                code="song_required",
+                message=(
+                    "Gym Edits and Vlog Edits need a song you own. "
+                    "Add a song, then render this style."
+                ),
+            )
+        if body.song_id is not None:
+            song = await style_songs_repo.get_song(conn, user.id, body.song_id)
+            if song is None:
+                raise APIError(
+                    status_code=404,
+                    code="song_not_found",
+                    message="Song not found.",
+                )
+            if song["status"] != "ready" or (is_music_style and not song.get("beats")):
+                raise APIError(
+                    status_code=409,
+                    code="song_not_ready",
+                    message="Wait until the song finishes analyzing before rendering this style.",
+                )
+        edit_duration = duration
+        if is_music_style:
+            assert song is not None
+            song_duration = float(song.get("duration_seconds") or 0.0)
+            if song_duration > 0:
+                edit_duration = min(duration, song_duration)
+            if edit_duration < 1.0:
+                raise APIError(
+                    status_code=409,
+                    code="song_too_short",
+                    message="The song is too short for a full style edit. Use a clip over 1 second.",
+                )
+        else:
+            segments = await footage_repo.list_segments(conn, user.id, body.footage_id)
+            if not _has_valid_words(segments):
+                raise APIError(
+                    status_code=409,
+                    code="transcript_required",
+                    message=(
+                        "This style edit needs word timestamps. Wait for transcription "
+                        "to finish, then try again."
+                    ),
+                )
+        limit = float(settings.style_edit_max_seconds)
+        if edit_duration > limit + 0.05:
+            raise APIError(
+                status_code=409,
+                code="edit_too_long",
+                message=(
+                    f"Full style edits support clips up to {limit:g} seconds. "
+                    "Trim the clip first."
+                ),
+            )
+
+        edit_id = uuid4()
+        storage_key = (
+            f"projects/{asset['project_id']}/style-edits/{edit_id}/{style_id}.mp4"
+        )
+        title = body.title or f"{style.name} edit"
+        edit = await style_edits_repo.create_edit(
+            conn,
+            edit_id=edit_id,
+            user_id=user.id,
+            project_id=asset["project_id"],
+            footage_id=body.footage_id,
+            style_id=style_id,
+            song_id=body.song_id,
+            title=title,
+            options=body.options,
+            cut_dead_space=body.cut_dead_space,
+            storage_key=storage_key,
+        )
+        job, _created = await jobs_repo.create_job(
+            conn,
+            user_id=user.id,
+            project_id=asset["project_id"],
+            kind="render_style_edit",
+            payload={
+                "edit_id": str(edit_id),
+                "footage_id": str(body.footage_id),
+                "style_id": style_id,
+                **(
+                    {"song_id": str(body.song_id)}
+                    if body.song_id is not None
+                    else {}
+                ),
+                "options": body.options,
+                "cut_dead_space": body.cut_dead_space,
+            },
+            entity_type="style_edit",
+            entity_id=edit_id,
+            dedupe_key=f"style-edit:{edit_id}",
+            max_attempts=1,
+        )
+        updated = await style_edits_repo.update_edit_fields(
+            conn, edit_id, {"job_id": job["id"]}
+        )
+        assert updated is not None
+    return StyleEditJobResponse(
+        edit=_edit_model(updated, job),
+        job=Job.model_validate(job),
+    )
+
+
+@router.get(
+    "/style-edits",
+    response_model=StyleEditListResponse,
+    summary="List full-length style edits for a project",
+)
+async def list_style_edits(
+    project_id: UUID,
+    limit: int = Query(default=50, ge=1, le=100),
+    user: AuthUser = Depends(get_current_user),
+    pool: AsyncConnectionPool = Depends(require_database_pool),
+) -> StyleEditListResponse:
+    async with pool.connection() as conn:
+        rows = await style_edits_repo.list_for_project(
+            conn, user.id, project_id, limit=limit
+        )
+    items = [_edit_model(row) for row in rows]
+    return StyleEditListResponse(items=items, total=len(items))
+
+
+@router.get(
+    "/style-edits/{edit_id}",
+    response_model=StyleEdit,
+    summary="Get a full-length style edit and its render status",
+)
+async def get_style_edit(
+    edit_id: UUID,
+    user: AuthUser = Depends(get_current_user),
+    pool: AsyncConnectionPool = Depends(require_database_pool),
+) -> StyleEdit:
+    async with pool.connection() as conn:
+        row = await style_edits_repo.get_edit(conn, user.id, edit_id)
+        if row is None:
+            raise _edit_not_found()
+        job = (
+            await jobs_repo.get_job(conn, user.id, row["job_id"])
+            if row.get("job_id")
+            else None
+        )
+    return _edit_model(row, job)
+
+
+@router.get(
+    "/style-edits/{edit_id}/video",
+    summary="Redirect to a short-lived full style edit video URL",
+)
+async def style_edit_video(
+    edit_id: UUID,
+    user: AuthUser = Depends(get_current_user),
+    pool: AsyncConnectionPool = Depends(require_database_pool),
+    storage: SupabaseStorage = Depends(require_storage),
+) -> RedirectResponse:
+    async with pool.connection() as conn:
+        row = await style_edits_repo.get_edit(conn, user.id, edit_id)
+    if row is None:
+        raise _edit_not_found()
+    key = row.get("storage_key")
+    if row["status"] != "ready" or not key:
+        raise APIError(
+            status_code=404,
+            code="style_edit_not_ready",
+            message="This style edit is not ready yet.",
         )
     try:
         url = await storage.create_download_url(key, expires_in=300)

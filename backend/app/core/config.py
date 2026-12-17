@@ -112,6 +112,8 @@ class Settings(BaseSettings):
     style_kit_dir: str | None = None
     # User songs for music-only styles (Gym Edits, Vlog Edits).
     style_song_max_bytes: int = Field(default=60 * 1024 * 1024, ge=1024)
+    # Longest clip a full-length style edit renders in one job.
+    style_edit_max_seconds: float = Field(default=90.0, ge=2.0, le=600.0)
     # HyperFrames renderer for named styles (Graphite preview and full edit).
     hyperframes_version: str = "0.10.46"
     hyperframes_binary: str | None = None

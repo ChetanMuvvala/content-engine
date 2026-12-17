@@ -5,6 +5,9 @@ import { z } from "zod";
 import type { ActionResult } from "@/lib/action-types";
 import { BackendError, backendFetch } from "@/lib/api/server";
 import type {
+  StyleEdit,
+  StyleEditJobResponse,
+  StyleEditListResponse,
   StylePreview,
   StylePreviewJobResponse,
   StyleRecipe,
@@ -30,6 +33,14 @@ const previewExtraSchema = z
   .object({
     songId: idSchema.optional(),
     options: z.record(z.string(), z.string().max(80)).optional(),
+  })
+  .optional();
+
+const editExtraSchema = z
+  .object({
+    songId: idSchema.optional(),
+    options: z.record(z.string(), z.string().max(80)).optional(),
+    cutDeadSpace: z.boolean().optional(),
   })
   .optional();
 
@@ -108,6 +119,98 @@ export async function getStylePreview(
   try {
     const data = await backendFetch<StylePreview>(
       `/api/v1/style-previews/${parsed.data}`,
+      { token },
+    );
+    return { ok: true, data };
+  } catch (error) {
+    return { ok: false, error: toErrorMessage(error) };
+  }
+}
+
+export async function createStyleEdit(
+  styleId: string,
+  footageId: string,
+  extra?: {
+    songId?: string;
+    options?: Record<string, string>;
+    cutDeadSpace?: boolean;
+  },
+): Promise<ActionResult<StyleEditJobResponse>> {
+  const parsedStyle = styleIdSchema.safeParse(styleId);
+  if (!parsedStyle.success) {
+    return { ok: false, error: firstIssue(parsedStyle.error), code: "validation_error" };
+  }
+  const parsedFootage = idSchema.safeParse(footageId);
+  if (!parsedFootage.success) {
+    return { ok: false, error: firstIssue(parsedFootage.error), code: "validation_error" };
+  }
+  const parsedExtra = editExtraSchema.safeParse(extra);
+  if (!parsedExtra.success) {
+    return { ok: false, error: firstIssue(parsedExtra.error), code: "validation_error" };
+  }
+  const token = await actionToken();
+  if (!token) return unauthenticated;
+
+  const body: Record<string, unknown> = {
+    footage_id: parsedFootage.data,
+    cut_dead_space: parsedExtra.data?.cutDeadSpace ?? true,
+  };
+  if (parsedExtra.data?.songId) body.song_id = parsedExtra.data.songId;
+  if (parsedExtra.data?.options && Object.keys(parsedExtra.data.options).length > 0) {
+    body.options = parsedExtra.data.options;
+  }
+
+  try {
+    const data = await backendFetch<StyleEditJobResponse>(
+      `/api/v1/styles/${parsedStyle.data}/edits`,
+      {
+        method: "POST",
+        token,
+        body,
+      },
+    );
+    revalidatePath("/content");
+    return { ok: true, data };
+  } catch (error) {
+    return { ok: false, error: toErrorMessage(error) };
+  }
+}
+
+export async function getStyleEdit(
+  editId: string,
+): Promise<ActionResult<StyleEdit>> {
+  const parsed = idSchema.safeParse(editId);
+  if (!parsed.success) {
+    return { ok: false, error: firstIssue(parsed.error), code: "validation_error" };
+  }
+  const token = await actionToken();
+  if (!token) return unauthenticated;
+
+  try {
+    const data = await backendFetch<StyleEdit>(
+      `/api/v1/style-edits/${parsed.data}`,
+      { token },
+    );
+    return { ok: true, data };
+  } catch (error) {
+    return { ok: false, error: toErrorMessage(error) };
+  }
+}
+
+export async function listStyleEdits(
+  projectId: string,
+  limit = 10,
+): Promise<ActionResult<StyleEditListResponse>> {
+  const parsed = idSchema.safeParse(projectId);
+  if (!parsed.success) {
+    return { ok: false, error: firstIssue(parsed.error), code: "validation_error" };
+  }
+  const token = await actionToken();
+  if (!token) return unauthenticated;
+
+  try {
+    const data = await backendFetch<StyleEditListResponse>(
+      `/api/v1/style-edits?project_id=${encodeURIComponent(parsed.data)}&limit=${limit}`,
       { token },
     );
     return { ok: true, data };

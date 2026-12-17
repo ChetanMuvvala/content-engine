@@ -177,3 +177,70 @@ class StyleRecipe(BaseModel):
 class StylePreviewJobResponse(BaseModel):
     preview: StylePreview
     job: Job
+
+
+class StyleEditRequest(BaseModel):
+    footage_id: UUID
+    song_id: UUID | None = None
+    options: dict[str, str] = Field(default_factory=dict)
+    cut_dead_space: bool = True
+    title: str | None = Field(default=None, max_length=120)
+
+    @field_validator("options")
+    @classmethod
+    def _clean_options(cls, value: dict[str, str]) -> dict[str, str]:
+        cleaned: dict[str, str] = {}
+        for key, raw in value.items():
+            if key not in ALLOWED_STYLE_OPTION_KEYS:
+                raise ValueError(f"Unknown style option: {key}.")
+            text = str(raw or "").strip()
+            if not text:
+                continue
+            if len(text) > 80:
+                raise ValueError("Style text must be 80 characters or fewer.")
+            cleaned[key] = text
+        return cleaned
+
+    @field_validator("title")
+    @classmethod
+    def _clean_title(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        cleaned = value.strip()
+        return cleaned or None
+
+
+class StyleEdit(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: UUID
+    user_id: UUID
+    project_id: UUID
+    footage_id: UUID
+    style_id: str
+    song_id: UUID | None = None
+    job_id: UUID | None = None
+    title: str
+    options: dict[str, str] = Field(default_factory=dict)
+    cut_dead_space: bool = True
+    status: StylePreviewStatus = StylePreviewStatus.queued
+    progress: int = 0
+    storage_key: str | None = None
+    duration_seconds: float | None = None
+    width: int | None = None
+    height: int | None = None
+    plan: dict[str, Any] = Field(default_factory=dict)
+    error: str | None = None
+    created_at: datetime
+    updated_at: datetime
+    job: JobBrief | None = None
+
+
+class StyleEditJobResponse(BaseModel):
+    edit: StyleEdit
+    job: Job
+
+
+class StyleEditListResponse(BaseModel):
+    items: list[StyleEdit]
+    total: int

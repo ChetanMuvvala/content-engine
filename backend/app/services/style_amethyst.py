@@ -149,7 +149,9 @@ def _pick_object(tokens: Iterable[str], *, avoid: str | None = None) -> str:
     return choices[0]
 
 
-def _scene_count(duration: float) -> int:
+def _scene_count(duration: float, *, full: bool = False) -> int:
+    if full and duration > 3.6:
+        return max(3, int(round(duration / 2.4)))
     if duration >= 3.6:
         return 3
     if duration >= 1.4:
@@ -157,8 +159,10 @@ def _scene_count(duration: float) -> int:
     return 1
 
 
-def _scene_bounds(words: list[dict[str, Any]], duration: float) -> list[float]:
-    count = _scene_count(duration)
+def _scene_bounds(
+    words: list[dict[str, Any]], duration: float, *, full: bool = False
+) -> list[float]:
+    count = _scene_count(duration, full=full)
     bounds = [0.0]
     segment = duration / count
     for index in range(1, count):
@@ -214,6 +218,7 @@ def build_plan(
     duration: float,
     *,
     clip_start: float = 0.0,
+    full: bool = False,
 ) -> dict[str, Any]:
     """Build the deterministic Amethyst poster plan for a clip."""
     duration = float(duration)
@@ -226,7 +231,7 @@ def build_plan(
             "Wait for transcription to finish, then try again."
         )
 
-    bounds = _scene_bounds(cleaned, duration)
+    bounds = _scene_bounds(cleaned, duration, full=full)
     scenes: list[dict[str, Any]] = []
     used_tokens: set[str] = set()
     previous_object: str | None = None
@@ -445,10 +450,11 @@ def render_clip(
     has_audio: bool,
     settings: Settings,
     progress_callback: Any | None = None,
+    full: bool = False,
     **_kwargs: Any,
 ) -> dict[str, Any]:
     """Render a real Amethyst preview clip and return its facts."""
-    plan = build_plan(words, duration, clip_start=start_seconds)
+    plan = build_plan(words, duration, clip_start=start_seconds, full=full)
 
     def report(value: int) -> None:
         if progress_callback is not None:

@@ -22,6 +22,7 @@ from app.core.config import Settings
 from app.core.errors import APIError
 from app.db.repositories import clips as clips_repo
 from app.db.repositories import footage as footage_repo
+from app.db.repositories import style_edits as style_edits_repo
 from app.db.repositories import style_previews as style_previews_repo
 from app.db.repositories import jobs as jobs_repo
 from app.db.repositories import projects as project_repo
@@ -373,12 +374,14 @@ async def delete_footage(
             raise _not_found()
         scenes = await footage_repo.list_scenes(conn, user.id, footage_id)
         previews = await style_previews_repo.list_for_footage(conn, user.id, footage_id)
+        edits = await style_edits_repo.list_for_footage(conn, user.id, footage_id)
         keys = [
             asset.get("original_storage_key"),
             asset.get("proxy_storage_key"),
             asset.get("thumbnail_storage_key"),
             *[scene.get("thumbnail_storage_key") for scene in scenes],
             *[preview.get("storage_key") for preview in previews],
+            *[edit.get("storage_key") for edit in edits],
         ]
         await jobs_repo.cancel_queued_jobs_for_entity(
             conn, user.id, entity_type="footage", entity_id=footage_id

@@ -803,6 +803,7 @@ export function ContentView({
       </div>
 
       <StyleMenu
+        projectId={projectId}
         styles={styles}
         stylesError={stylesError}
         footage={footage}

@@ -257,11 +257,39 @@ def _graph_points(words: list[dict[str, Any]]) -> list[list[float]]:
     ]
 
 
+def _full_scene_windows(
+    words: list[dict[str, Any]], duration: float
+) -> list[tuple[str, float, float]]:
+    """Alternate aroll and line scenes about every 2 s, snapped to words."""
+    windows: list[tuple[str, float, float]] = []
+    cursor = 0.0
+    index = 0
+    while duration - cursor > 0.6:
+        remaining = duration - cursor
+        kind = "aroll" if index % 2 == 0 else "line"
+        if remaining <= 2.4:
+            end = duration
+        else:
+            target = cursor + 2.0
+            lower = min(cursor + 1.1, duration - 0.5)
+            upper = min(duration - 0.4, cursor + 2.8)
+            end = style_kit.snap_to_word(words, target, lower=lower, upper=upper)
+            end = round(min(max(end, cursor + 0.8), duration), 3)
+        if end - cursor >= 0.4:
+            windows.append((kind, round(cursor, 3), round(end, 3)))
+        cursor = end
+        index += 1
+    if not windows:
+        windows.append(("aroll", 0.0, round(duration, 3)))
+    return windows
+
+
 def build_plan(
     words: Iterable[dict[str, Any]],
     duration: float,
     *,
     clip_start: float = 0.0,
+    full: bool = False,
 ) -> dict[str, Any]:
     """Build the deterministic Skylight preview plan from word timestamps."""
     try:
@@ -278,13 +306,24 @@ def build_plan(
             "Wait for transcription to finish, then try again."
         )
 
-    split = _split_time(cleaned, dur)
     scenes: list[dict[str, Any]] = []
-    if split is None:
-        scenes.append({"type": "aroll", "s": 0.0, "e": dur, "in": "focus"})
+    if full and dur > 4.0:
+        for kind, start, end in _full_scene_windows(cleaned, dur):
+            scenes.append(
+                {
+                    "type": kind,
+                    "s": start,
+                    "e": end,
+                    "in": "focus" if kind == "aroll" else "pan",
+                }
+            )
     else:
-        scenes.append({"type": "aroll", "s": 0.0, "e": split, "in": "focus"})
-        scenes.append({"type": "line", "s": split, "e": dur, "in": "pan"})
+        split = _split_time(cleaned, dur)
+        if split is None:
+            scenes.append({"type": "aroll", "s": 0.0, "e": dur, "in": "focus"})
+        else:
+            scenes.append({"type": "aroll", "s": 0.0, "e": split, "in": "focus"})
+            scenes.append({"type": "line", "s": split, "e": dur, "in": "pan"})
 
     captions: list[dict[str, Any]] = []
     for scene in scenes:
@@ -336,7 +375,7 @@ def build_plan(
     return {
         "style": STYLE_ID,
         "dur": dur,
-        "title": "Skylight preview",
+        "title": "Skylight edit" if full else "Skylight preview",
         "palette": dict(PALETTE),
         "scenes": scenes,
         "captions": captions,
@@ -720,10 +759,11 @@ def render_clip(
     has_audio: bool,
     settings: Settings,
     progress_callback: Any | None = None,
+    full: bool = False,
     **_kwargs: Any,
 ) -> dict[str, Any]:
     """Render a real Skylight preview clip with the kit runtime."""
-    plan = build_plan(words, duration, clip_start=start_seconds)
+    plan = build_plan(words, duration, clip_start=start_seconds, full=full)
 
     def compose(comp: Path, render_plan: dict[str, Any]) -> None:
         try:

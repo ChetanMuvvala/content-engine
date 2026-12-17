@@ -56,8 +56,8 @@ import { obj, stopwatch, bulb } from './objects.js';
 import { PLAN } from './plan.js';
 
 export function edit() {
-  const S = PLAN.scene;
-  if (S) {
+  const scenes = PLAN.scenes || (PLAN.scene ? [PLAN.scene] : []);
+  for (const S of scenes) {
     const g = scene({
       s: S.s,
       e: S.e,
@@ -162,29 +162,37 @@ def _build_captions(words: list[dict[str, Any]], duration: float) -> list[dict[s
 
 
 def _build_scene(
-    words: list[dict[str, Any]], duration: float
+    words: list[dict[str, Any]],
+    duration: float,
+    *,
+    start: float | None = None,
+    end: float | None = None,
 ) -> dict[str, Any] | None:
     """Pick one short lit scene between the two face beats."""
-    if duration < 2.6 or len(words) < 4:
-        return None
+    if start is None or end is None:
+        if duration < 2.6 or len(words) < 4:
+            return None
 
-    desired_s = min(max(duration * 0.34, 1.0), 1.5)
-    lower_s = 0.7
-    upper_s = max(lower_s, min(duration - 1.35, desired_s + 0.45))
-    start = style_kit.snap_to_word(
-        words, desired_s, lower=lower_s, upper=upper_s
-    )
+        desired_s = min(max(duration * 0.34, 1.0), 1.5)
+        lower_s = 0.7
+        upper_s = max(lower_s, min(duration - 1.35, desired_s + 0.45))
+        start = style_kit.snap_to_word(
+            words, desired_s, lower=lower_s, upper=upper_s
+        )
 
-    desired_e = min(duration - 0.75, max(start + 1.3, duration * 0.8))
-    lower_e = min(duration - 0.55, start + 0.9)
-    upper_e = max(lower_e, duration - 0.55)
-    end = style_kit.snap_to_word(words, desired_e, lower=lower_e, upper=upper_e)
-    end = round(min(max(end, start + 0.9), duration - 0.35), 3)
-    if end - start < 1.05:
-        # Sparse speech: keep a real scene length instead of a flash shot.
-        end = round(min(duration - 0.55, max(start + 1.3, desired_e)), 3)
-    if end - start < 1.0 or start >= end - 0.5:
-        return None
+        desired_e = min(duration - 0.75, max(start + 1.3, duration * 0.8))
+        lower_e = min(duration - 0.55, start + 0.9)
+        upper_e = max(lower_e, duration - 0.55)
+        end = style_kit.snap_to_word(words, desired_e, lower=lower_e, upper=upper_e)
+        end = round(min(max(end, start + 0.9), duration - 0.35), 3)
+        if end - start < 1.05:
+            # Sparse speech: keep a real scene length instead of a flash shot.
+            end = round(min(duration - 0.55, max(start + 1.3, desired_e)), 3)
+        if end - start < 1.0 or start >= end - 0.5:
+            return None
+    else:
+        start = round(float(start), 3)
+        end = round(float(end), 3)
 
     scene_words = [word for word in words if start <= word["start"] < end]
     if len(scene_words) < 2:
@@ -253,11 +261,53 @@ def _build_scene(
     }
 
 
+def _full_scene_windows(
+    words: list[dict[str, Any]], duration: float
+) -> list[tuple[float, float]]:
+    """Place a lit scene every ~5 s, with face time before and between them."""
+    windows: list[tuple[float, float]] = []
+    cursor = round(min(0.6, max(0.25, duration * 0.08)), 3)
+    while cursor <= duration - 1.8:
+        start = style_kit.snap_to_word(
+            words,
+            cursor,
+            lower=max(0.05, cursor - 0.35),
+            upper=min(duration - 1.2, cursor + 0.5),
+        )
+        start = round(min(max(start, 0.05), duration - 1.2), 3)
+        target_end = min(duration - 0.35, start + 2.6)
+        end = style_kit.snap_to_word(
+            words,
+            target_end,
+            lower=min(duration - 0.4, start + 1.4),
+            upper=min(duration - 0.25, target_end + 0.6),
+        )
+        end = round(min(max(end, start + 1.2), duration - 0.25), 3)
+        scene_words = [word for word in words if start <= word["start"] < end]
+        if len(scene_words) < 2:
+            later = [word for word in words if word["start"] >= end]
+            if later:
+                need = min(len(later), 2 - len(scene_words))
+                end = round(
+                    min(duration - 0.15, float(later[need - 1]["end"]) + 0.15), 3
+                )
+                scene_words = [
+                    word for word in words if start <= word["start"] < end
+                ]
+        if len(scene_words) >= 2 and end - start >= 1.0:
+            windows.append((start, end))
+            cursor = round(end + 2.3, 3)
+        else:
+            cursor = round(cursor + 3.0, 3)
+    return windows
+
+
 def build_plan(
     words: Iterable[dict[str, Any]],
     duration: float,
     *,
     clip_start: float = 0.0,
+    full: bool = False,
 ) -> dict[str, Any]:
     """Build the deterministic Lightbox plan for a clip of `duration` seconds."""
     if duration <= 0.2:
@@ -274,15 +324,26 @@ def build_plan(
         raise style_kit.StylePlanError(
             "The clip has no words to show in a Lightbox edit."
         )
-    scene = _build_scene(cleaned, duration)
-    hidden = [[scene["s"], scene["e"]]] if scene else []
-    if scene:
-        # Captions that would start under the full-screen scene are not shown.
+    scenes: list[dict[str, Any]] = []
+    if full and duration > 5.0:
+        for start, end in _full_scene_windows(cleaned, duration):
+            built = _build_scene(cleaned, duration, start=start, end=end)
+            if built is not None:
+                scenes.append(built)
+    else:
+        single = _build_scene(cleaned, duration)
+        if single is not None:
+            scenes.append(single)
+    scene = scenes[0] if scenes else None
+    hidden = [[item["s"], item["e"]] for item in scenes]
+    if scenes:
+        # Captions that would start under a full-screen scene are not shown.
         caps = [
             cap
             for cap in caps
-            if not (
-                scene["s"] - 0.02 <= cap["s"] < scene["e"] - 0.02
+            if not any(
+                item["s"] - 0.02 <= cap["s"] < item["e"] - 0.02
+                for item in scenes
             )
         ]
 
@@ -293,6 +354,7 @@ def build_plan(
         "caps": caps,
         "hidden": hidden,
         "scene": scene,
+        "scenes": scenes,
         "keyword": scene["keyword"] if scene else None,
     }
 
@@ -398,10 +460,11 @@ def render_clip(
     has_audio: bool,
     settings: Settings,
     progress_callback: Any | None = None,
+    full: bool = False,
     **_kwargs: Any,
 ) -> dict[str, Any]:
     """Render a real Lightbox preview with HyperFrames and the kit template."""
-    plan = build_plan(words, duration, clip_start=start_seconds)
+    plan = build_plan(words, duration, clip_start=start_seconds, full=full)
 
     def report(value: int) -> None:
         if progress_callback is not None:

@@ -190,6 +190,18 @@ async def _record_failure(
             logger.exception(
                 "could not mark style preview failed", extra={"job_id": str(job_id)}
             )
+    elif kind == "render_style_edit" and payload.get("edit_id"):
+        from app.db.repositories import style_edits as style_edits_repo
+
+        try:
+            async with ctx.pool.connection() as conn:
+                await style_edits_repo.update_edit_fields(
+                    conn,
+                    UUID(str(payload["edit_id"])),
+                    {"status": "failed", "error": message[:1000]},
+                )
+        except Exception:  # noqa: BLE001
+            logger.exception("could not mark style edit failed", extra={"job_id": str(job_id)})
     elif kind == "sync_creator" and payload.get("creator_id"):
         from app.db.repositories import research as research_repo
 

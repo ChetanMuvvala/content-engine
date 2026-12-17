@@ -35,8 +35,15 @@ class _GraphiteAdapter:
     STYLE_ID = "graphite"
 
     def build_plan(
-        self, words: Iterable[dict[str, Any]], duration: float, *, clip_start: float = 0.0
+        self,
+        words: Iterable[dict[str, Any]],
+        duration: float,
+        *,
+        clip_start: float = 0.0,
+        full: bool = False,
+        **_kwargs: Any,
     ) -> dict[str, Any]:
+        del full
         try:
             return graphite.build_graphite_plan(words, duration, clip_start=clip_start)
         except graphite.GraphitePlanError as exc:
@@ -111,6 +118,8 @@ def build_plan(
     duration: float,
     *,
     clip_start: float = 0.0,
+    full: bool = False,
+    **kwargs: Any,
 ) -> dict[str, Any]:
     engine = engine_for(style_id)
     if engine is None:
@@ -118,7 +127,9 @@ def build_plan(
             "This style preview engine is not implemented yet."
         )
     try:
-        plan = engine.build_plan(words, duration, clip_start=clip_start)  # type: ignore[attr-defined]
+        plan = engine.build_plan(  # type: ignore[attr-defined]
+            words, duration, clip_start=clip_start, full=full, **kwargs
+        )
     except style_kit.StylePlanError:
         raise
     except graphite.GraphitePlanError as exc:
@@ -146,6 +157,7 @@ def render_clip(
     music_path: Path | None = None,
     song_meta: dict[str, Any] | None = None,
     options: dict[str, Any] | None = None,
+    full: bool = False,
 ) -> dict[str, Any]:
     engine = engine_for(style_id)
     if engine is None:
@@ -167,6 +179,7 @@ def render_clip(
             music_path=music_path,
             song_meta=song_meta,
             options=options or {},
+            full=full,
         )
     except style_kit.StyleRenderError:
         raise
