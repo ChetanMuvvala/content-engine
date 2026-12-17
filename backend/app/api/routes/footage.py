@@ -2,7 +2,8 @@ from __future__ import annotations
 
 import logging
 import re
-from uuid import UUID
+from datetime import datetime, timezone
+from uuid import UUID, uuid4
 
 import anyio
 from fastapi import APIRouter, Depends, Query, Request, Response, status
@@ -19,9 +20,16 @@ from app.api.deps import (
 from app.core.auth import AuthUser
 from app.core.config import Settings
 from app.core.errors import APIError
+from app.db.repositories import clips as clips_repo
 from app.db.repositories import footage as footage_repo
+from app.db.repositories import style_previews as style_previews_repo
 from app.db.repositories import jobs as jobs_repo
 from app.db.repositories import projects as project_repo
+from app.schemas.cleanup import (
+    CleanupApplyRequest,
+    CleanupApplyResponse,
+    CleanupPlan,
+)
 from app.schemas.footage import (
     CompleteUploadResponse,
     FootageAsset,
@@ -40,6 +48,7 @@ from app.schemas.footage import (
     UploadTarget,
 )
 from app.schemas.job import Job
+from app.services import cleanup as cleanup_service
 from app.services.embeddings import EmbeddingService, EmbeddingsUnavailable
 from app.services.storage import StorageError, SupabaseStorage
 
@@ -363,11 +372,13 @@ async def delete_footage(
         if asset is None:
             raise _not_found()
         scenes = await footage_repo.list_scenes(conn, user.id, footage_id)
+        previews = await style_previews_repo.list_for_footage(conn, user.id, footage_id)
         keys = [
             asset.get("original_storage_key"),
             asset.get("proxy_storage_key"),
             asset.get("thumbnail_storage_key"),
             *[scene.get("thumbnail_storage_key") for scene in scenes],
+            *[preview.get("storage_key") for preview in previews],
         ]
         await jobs_repo.cancel_queued_jobs_for_entity(
             conn, user.id, entity_type="footage", entity_id=footage_id
@@ -478,6 +489,167 @@ async def get_transcript(
         text=asset.get("transcript_text"),
         items=[TranscriptSegment.model_validate(segment) for segment in segments],
         total=len(segments),
+    )
+
+
+@router.post(
+    "/footage/{footage_id}/cleanup/plan",
+    response_model=CleanupPlan,
+    summary="Build a reviewable cleanup plan for a talking-head clip",
+)
+async def cleanup_plan(
+    footage_id: UUID,
+    user: AuthUser = Depends(get_current_user),
+    pool: AsyncConnectionPool = Depends(require_database_pool),
+) -> CleanupPlan:
+    async with pool.connection() as conn:
+        asset = await footage_repo.get_asset(conn, user.id, footage_id)
+        if asset is None:
+            raise _not_found()
+        if asset["status"] != "ready":
+            raise APIError(
+                status_code=409,
+                code="footage_not_ready",
+                message="Wait until the video is ready before you plan cleanup.",
+            )
+        segments = await footage_repo.list_segments(conn, user.id, footage_id)
+    words: list[dict] = []
+    for segment in segments:
+        segment_words = segment.get("words") or []
+        if isinstance(segment_words, list):
+            words.extend(word for word in segment_words if isinstance(word, dict))
+    return cleanup_service.build_cleanup_plan(
+        footage_id,
+        float(asset.get("duration_seconds") or 0.0),
+        words,
+    )
+
+
+@router.post(
+    "/footage/{footage_id}/cleanup",
+    response_model=CleanupApplyResponse,
+    status_code=status.HTTP_201_CREATED,
+    summary="Apply the approved cuts and audio fix to a new cleaned clip",
+)
+async def apply_cleanup(
+    footage_id: UUID,
+    body: CleanupApplyRequest,
+    user: AuthUser = Depends(get_current_user),
+    pool: AsyncConnectionPool = Depends(require_database_pool),
+    storage: SupabaseStorage = Depends(require_storage),
+) -> CleanupApplyResponse:
+    async with pool.connection() as conn:
+        source = await footage_repo.get_asset(conn, user.id, footage_id)
+        if source is None:
+            raise _not_found()
+        if source["status"] != "ready":
+            raise APIError(
+                status_code=409,
+                code="footage_not_ready",
+                message="Wait until the video is ready before you clean it.",
+            )
+        duration = float(source.get("duration_seconds") or 0.0)
+        if duration <= 0:
+            raise APIError(
+                status_code=409,
+                code="footage_not_ready",
+                message="The video has no duration yet.",
+            )
+        try:
+            normalized = cleanup_service.normalize_cut_ranges(body.cuts, duration)
+        except ValueError as exc:
+            raise APIError(
+                status_code=422, code="validation_error", message=str(exc)
+            ) from exc
+        if not normalized and not body.audio.has_action():
+            raise APIError(
+                status_code=422,
+                code="validation_error",
+                message="Choose at least one cut or one audio fix.",
+            )
+
+        key = source.get("original_storage_key")
+        if source["source_type"] != "google_drive":
+            if not key:
+                raise APIError(
+                    status_code=409,
+                    code="upload_missing",
+                    message="The original file is missing. Upload the video again.",
+                )
+            try:
+                info = await storage.stat(key)
+            except StorageError as exc:
+                raise APIError(
+                    status_code=503, code="storage_unavailable", message=str(exc)
+                ) from exc
+            if info is None:
+                raise APIError(
+                    status_code=409,
+                    code="upload_missing",
+                    message="The original file is missing from storage. Upload the video again.",
+                )
+
+        output_id = uuid4()
+        project_id = source["project_id"]
+        storage_key = f"projects/{project_id}/cleanup/{output_id}.mp4"
+        cuts_payload = [cut.model_dump() for cut in normalized]
+        removed_seconds = round(
+            sum(cut.end_seconds - cut.start_seconds for cut in normalized), 3
+        )
+        metadata = {
+            "cleanup_source_footage_id": str(source["id"]),
+            "cleanup_cuts": cuts_payload,
+            "cleanup_audio": body.audio.model_dump(),
+            "cleanup_applied_at": datetime.now(timezone.utc).isoformat(),
+        }
+        source_name = source.get("title") or source.get("filename") or "Video"
+        stem = re.sub(r"\.[A-Za-z0-9]+$", "", source.get("filename") or "video")
+        filename = f"{(stem[:100] or 'video')}-clean.mp4"
+        title = f"{source_name} (clean)"[:300]
+
+        asset = await clips_repo.create_clip_asset(
+            conn,
+            user_id=user.id,
+            project_id=project_id,
+            parent_footage_id=source["id"],
+            filename=filename,
+            title=title,
+            description=source.get("description"),
+            size_bytes=0,
+            original_storage_key=storage_key,
+            transcript_text=None,
+            tags=["cleaned"],
+            metadata=metadata,
+            asset_id=output_id,
+            status="processing",
+        )
+        job, _ = await jobs_repo.create_job(
+            conn,
+            user_id=user.id,
+            project_id=project_id,
+            kind="cleanup_footage",
+            payload={
+                "footage_id": str(output_id),
+                "source_footage_id": str(source["id"]),
+                "cuts": cuts_payload,
+                "audio": body.audio.model_dump(),
+            },
+            entity_type="footage",
+            entity_id=output_id,
+            dedupe_key=f"footage:{output_id}:cleanup",
+        )
+        brief = {
+            "id": job["id"],
+            "kind": job["kind"],
+            "status": job["status"],
+            "progress": job["progress"],
+            "error": job["error"],
+        }
+    return CleanupApplyResponse(
+        asset=FootageAsset.model_validate({**asset, "job": brief}),
+        job=Job.model_validate(job),
+        removed_seconds=removed_seconds,
+        cuts_applied=len(normalized),
     )
 
 

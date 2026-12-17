@@ -232,6 +232,51 @@ export interface TranscriptResponse {
   total: number;
 }
 
+export type CleanupCutKind = "pause" | "filler" | "repeated_start" | "silence";
+
+export interface CleanupCut {
+  id: string;
+  kind: CleanupCutKind;
+  start_seconds: number;
+  end_seconds: number;
+  label: string;
+  detail: string;
+  text: string | null;
+}
+
+export interface CleanupAudioSettings {
+  denoise: boolean;
+  high_pass: boolean;
+  normalize: boolean;
+  noise_reduction_db: number;
+  high_pass_hz: number;
+  target_lufs: number;
+  true_peak_db: number;
+}
+
+export interface CleanupPlan {
+  footage_id: string;
+  duration_seconds: number;
+  cuts: CleanupCut[];
+  removed_seconds: number;
+  keep_seconds: number;
+  audio: CleanupAudioSettings;
+  has_word_timestamps: boolean;
+  notes: string[];
+}
+
+export interface CleanupApplyInput {
+  cuts: Array<{ start_seconds: number; end_seconds: number }>;
+  audio: CleanupAudioSettings;
+}
+
+export interface CleanupApplyResponse {
+  asset: FootageAsset;
+  job: Job;
+  removed_seconds: number;
+  cuts_applied: number;
+}
+
 export interface IntegrationOut {
   provider: string;
   status: "connected" | "disconnected" | "error";
@@ -635,6 +680,16 @@ export interface TimelineMissingSegment {
   best_score: number | null;
 }
 
+export type StyleFamily = "talking_head" | "tof";
+export type StyleEngine = "hyperframes" | "python";
+
+export interface TimelineStyle {
+  id: string;
+  family: StyleFamily;
+  engine: StyleEngine | null;
+  params: Record<string, unknown>;
+}
+
 export interface TimelineDocument {
   schema_version: string;
   duration_seconds: number;
@@ -648,8 +703,134 @@ export interface TimelineDocument {
   overlays: TimelineOverlay[];
   audio: Record<string, unknown>;
   brand: { brand_kit_id: string | null; applied: string[] };
+  style?: TimelineStyle | null;
   missing_segments: TimelineMissingSegment[];
   metadata: Record<string, unknown>;
+}
+
+// Named style registry (Phase 9)
+
+export interface StylePreviewInfo {
+  sample_kind: "reference_video" | "none";
+  has_reference_video: boolean;
+  has_poster: boolean;
+  duration_seconds: number | null;
+  width: number | null;
+  height: number | null;
+  live_preview: boolean;
+  live_preview_seconds: number;
+  live_preview_max_edge: number;
+}
+
+export interface StyleSummary {
+  id: string;
+  name: string;
+  family: StyleFamily;
+  engine: StyleEngine;
+  tagline: string;
+  description: string;
+  features: string[];
+  inputs: string[];
+  built: boolean;
+  source: string;
+  preview: StylePreviewInfo;
+}
+
+export interface StyleListResponse {
+  items: StyleSummary[];
+  total: number;
+}
+
+export type StylePreviewStatus = "queued" | "processing" | "ready" | "failed";
+
+export interface StylePreview {
+  id: string;
+  user_id: string;
+  project_id: string;
+  footage_id: string;
+  style_id: string;
+  job_id: string | null;
+  status: StylePreviewStatus;
+  progress: number;
+  storage_key: string | null;
+  duration_seconds: number | null;
+  width: number | null;
+  height: number | null;
+  plan: Record<string, unknown>;
+  error: string | null;
+  created_at: string;
+  updated_at: string;
+  job: JobBrief | null;
+}
+
+export interface StylePreviewJobResponse {
+  preview: StylePreview;
+  job: Job;
+}
+
+export type StyleSongStatus = "uploading" | "ready" | "failed";
+
+export interface StyleSong {
+  id: string;
+  filename: string;
+  mime_type: string | null;
+  size_bytes: number | null;
+  status: StyleSongStatus;
+  duration_seconds: number | null;
+  bpm: number | null;
+  beats: number[];
+  downbeats: number[];
+  error: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface StyleSongUploadTarget {
+  url: string;
+  method: string;
+  headers: Record<string, string>;
+  expires_in_seconds: number;
+  storage_key: string;
+}
+
+export interface StyleSongUploadResponse {
+  song: StyleSong;
+  upload: StyleSongUploadTarget;
+}
+
+export interface StyleRecipeAlternate {
+  style_id: string;
+  style_name: string;
+  score: number;
+}
+
+export interface StyleRecipe {
+  blueprint_id: string | null;
+  style_id: string;
+  style_name: string;
+  family: StyleFamily;
+  engine: StyleEngine;
+  confidence: number;
+  reasons: string[];
+  params: {
+    cut_every_seconds: number;
+    cuts_per_minute: number;
+    opening_shot_seconds: number;
+    zoom_punch: number;
+    captions: {
+      present: boolean;
+      preset: string;
+      uppercase: boolean;
+    };
+    music: {
+      present: boolean;
+      bpm: number | null;
+      style: string | null;
+    };
+    aspect_ratio: string;
+    duration_seconds: number;
+  };
+  alternates: StyleRecipeAlternate[];
 }
 
 export interface MatchCandidate {

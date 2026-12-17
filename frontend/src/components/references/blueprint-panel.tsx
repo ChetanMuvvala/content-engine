@@ -1,9 +1,10 @@
 "use client";
 
-import { useState, type ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { useRouter } from "next/navigation";
 import { toast } from "sonner";
 import {
+  ArrowRight,
   BookmarkCheck,
   BookmarkPlus,
   Check,
@@ -11,8 +12,10 @@ import {
   ChevronRight,
   Clock,
   Layers,
+  Loader2,
   MessageSquareText,
   Pencil,
+  Sparkles,
   Type,
 } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
@@ -21,9 +24,11 @@ import { Card } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { updateBlueprint } from "@/lib/actions/references";
 import { saveItem } from "@/lib/actions/saved";
+import { getStyleRecipe } from "@/lib/actions/styles";
 import type {
   BlueprintSegment,
   EditBlueprint,
+  StyleRecipe,
 } from "@/lib/api/types";
 import { cn } from "@/lib/utils";
 
@@ -331,6 +336,32 @@ export function BlueprintPanel({ blueprint }: { blueprint: EditBlueprint }) {
   const [saving, setSaving] = useState(false);
   const [savingTemplate, setSavingTemplate] = useState(false);
   const [templateSaved, setTemplateSaved] = useState(false);
+  const [recipeResult, setRecipeResult] = useState<{
+    blueprintId: string;
+    recipe: StyleRecipe | null;
+    error: string | null;
+  } | null>(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    void getStyleRecipe(blueprint.id).then((result) => {
+      if (cancelled) return;
+      setRecipeResult({
+        blueprintId: blueprint.id,
+        recipe: result.ok ? result.data : null,
+        error: result.ok ? null : result.error,
+      });
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [blueprint.id]);
+
+  const recipeCurrent =
+    recipeResult?.blueprintId === blueprint.id ? recipeResult : null;
+  const recipe = recipeCurrent?.recipe ?? null;
+  const recipeError = recipeCurrent?.error ?? null;
+  const recipeLoading = recipeCurrent === null;
 
   const renameValue = renameDraft ?? displayName;
   const trimmedName = renameValue.trim();
@@ -559,6 +590,122 @@ export function BlueprintPanel({ blueprint }: { blueprint: EditBlueprint }) {
             ))}
           </div>
         </div>
+      </Card>
+
+      <Card className="gap-0 border-white/[0.07] bg-card/60 p-4">
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div className="min-w-0">
+            <div className="flex items-center gap-2 text-[11px] font-semibold uppercase tracking-[0.16em] text-violet-300/90">
+              <Sparkles className="size-3.5" /> Named style recipe
+            </div>
+            <p className="mt-1.5 text-xs leading-relaxed text-muted-foreground">
+              Pick the closest named style from the measured blueprint, then
+              render it on your own footage with the style menu.
+            </p>
+          </div>
+          {recipe && (
+            <Badge
+              variant="secondary"
+              className="bg-white/[0.06] text-[11px] text-zinc-300"
+            >
+              {Math.round(recipe.confidence * 100)}% match
+            </Badge>
+          )}
+        </div>
+
+        {recipeLoading ? (
+          <div className="mt-3 flex items-center gap-2 text-xs text-muted-foreground">
+            <Loader2 className="size-3.5 animate-spin" /> Reading the measured
+            style…
+          </div>
+        ) : recipeError ? (
+          <p className="mt-3 text-xs leading-relaxed text-red-200/80">
+            {recipeError}
+          </p>
+        ) : recipe ? (
+          <div className="mt-3 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-white/[0.07] bg-white/[0.02] p-3">
+              <div className="min-w-0">
+                <p className="text-sm font-medium text-zinc-100">
+                  {recipe.style_name}
+                </p>
+                <p className="mt-0.5 text-[11px] text-muted-foreground">
+                  {recipe.family === "talking_head"
+                    ? "Talking head"
+                    : "Music + beat"}{" "}
+                  · {recipe.engine === "python" ? "Python renderer" : "HyperFrames"}
+                </p>
+              </div>
+              <Button
+                size="sm"
+                className="h-8 shrink-0 gap-1.5"
+                onClick={() =>
+                  router.push(`/content?style=${encodeURIComponent(recipe.style_id)}`)
+                }
+              >
+                Open in style menu
+                <ArrowRight className="size-3.5" />
+              </Button>
+            </div>
+
+            {recipe.reasons.length > 0 && (
+              <ul className="space-y-1 text-xs leading-relaxed text-zinc-300">
+                {recipe.reasons.map((reason, index) => (
+                  <li key={`${index}-${reason}`} className="flex gap-2">
+                    <span className="text-violet-300">·</span>
+                    <span>{reason}</span>
+                  </li>
+                ))}
+              </ul>
+            )}
+
+            <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-4">
+              <Metric
+                label="Cut rhythm"
+                value={`${recipe.params.cut_every_seconds} s`}
+                hint={`${recipe.params.cuts_per_minute} cuts / min measured`}
+              />
+              <Metric
+                label="Zoom"
+                value={
+                  recipe.params.zoom_punch > 0
+                    ? `+${Math.round(recipe.params.zoom_punch * 100)}%`
+                    : "None measured"
+                }
+                hint={`Opening shot ${recipe.params.opening_shot_seconds} s`}
+              />
+              <Metric
+                label="Captions"
+                value={recipe.params.captions.present ? "Burned-in captions" : "No captions"}
+                hint={
+                  recipe.params.captions.preset
+                    ? `${recipe.params.captions.preset}${recipe.params.captions.uppercase ? " · uppercase" : ""}`
+                    : "No caption preset measured"
+                }
+              />
+              <Metric
+                label="Music"
+                value={
+                  recipe.params.music.bpm !== null
+                    ? `${recipe.params.music.bpm} BPM`
+                    : recipe.params.music.present
+                      ? "Music present"
+                      : "No music"
+                }
+                hint={recipe.params.music.style ?? "No music style measured"}
+              />
+            </div>
+
+            {recipe.alternates.length > 0 && (
+              <p className="text-[11px] text-muted-foreground">
+                Also close:{" "}
+                {recipe.alternates
+                  .map((alternate) => alternate.style_name)
+                  .join(", ")}
+              </p>
+            )}
+          </div>
+        ) : null}
       </Card>
 
       <div className="flex flex-wrap items-center justify-between gap-2 px-1">

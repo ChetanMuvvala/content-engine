@@ -28,8 +28,21 @@ FFmpeg renders burn ASS captions, logo/watermark overlays, fade transitions and
 intro/outro videos into preview and final MP4 files. Phase 8 adds the Insights
 page: YouTube OAuth publishing, scheduled uploads through the worker,
 performance snapshots and sync, comment sync/reply/ignore, and insights by
-platform, content, template and hook. Real YouTube research and real YouTube
-publishing wait for `YOUTUBE_API_KEY` and YouTube OAuth consent.
+platform, content, template and hook. YouTube research uses `YOUTUBE_API_KEY`;
+YouTube publishing, statistics and comments use the connected YouTube account.
+Phase 9 has started: the Content page has a style menu for a chosen video,
+backed by a 10-style registry, real reference clips and timeline schema 1.1.
+Talking-head cleanup is in place on the Footage page: it proposes pauses,
+filler words, repeated starts and silence from word timestamps, lets the user
+choose the cuts, fixes the audio (noise reduction, high-pass and loudness
+normalization) and saves a new cleaned clip. All 10 named styles now have a
+4 s live preview in the Content style menu: Papercut, Skylight, Graphite,
+Eclipse, Lightbox, Amethyst, Cortex, HyperFrames, Gym Edits and Vlog Edits.
+Music-only styles (Gym Edits, Vlog Edits) need a song the user owns: the app
+uploads it, detects the BPM and beat grid with numpy and FFmpeg, then cuts the
+preview on the beat. An analyzed reference blueprint also shows a named style
+recipe card in the References page, with a link that preselects that style in
+the Content menu.
 
 ## Stack
 
@@ -71,6 +84,9 @@ docs/
   PHASE-6.md                    research scope, YouTube adapter, outlier scoring, saved items, config, verification and limits
   PHASE-7.md                    Brand Kit and Production Studio scope, settings, assets, renderer, config, verification and limits
   PHASE-8.md                    Insights and automation scope, publishing, performance, comments, config, verification and limits
+  PLAN-SHORT-FORM.md            Plan after Phase 8: short-form B-roll, word-level captions, Auto Edit, reference styles, resources
+  SPIKE-HYPERFRAMES.md          HyperFrames spike: verified setup, render results, limits and Phase 9 renderer decisions
+  spikes/hyperframes/           Spike proof: rendered MP4, frame sheet and test composition HTML
   screenshots/                  screens from local and hosted verification
 ```
 
@@ -292,11 +308,72 @@ The OAuth callback stays `/api/v1/integrations/google-drive/callback`; the
 signed state stores the provider. Instagram and TikTok publishing return 501;
 use manual performance snapshots for those platforms.
 
+### Named styles (Phase 9)
+
+| Method | Path | Description |
+| --- | --- | --- |
+| GET | `/api/v1/styles` | List the 10 named styles with family, engine, real reference clip info and preview contract |
+| GET | `/api/v1/styles/{id}/preview` | Stream the style's reference clip (auth, range supported; 404 when the kit has no clip) |
+| GET | `/api/v1/styles/{id}/poster` | Poster frame for a style card |
+| POST | `/api/v1/styles/{id}/previews` | Queue or regenerate a 4 s live preview on a ready footage clip with word timestamps; Gym Edits and Vlog Edits need `song_id` and optional `options` (`word` / `title` / `place`) |
+| GET | `/api/v1/style-previews/{preview_id}` | Preview status, progress, dimensions, plan and error |
+| GET | `/api/v1/style-previews/{preview_id}/video` | Redirect to a short-lived signed MP4 URL when the preview is ready |
+| POST | `/api/v1/style-songs` | Start a song upload (presigned PUT target for MP3, WAV, M4A, AAC, OGG or FLAC, up to 60 MB) |
+| POST | `/api/v1/style-songs/{song_id}/complete` | Check the uploaded song, analyze BPM, beats and downbeats, mark it ready |
+| GET | `/api/v1/style-songs/{song_id}` | Song status, duration, BPM and beat grid |
+| GET | `/api/v1/edit-blueprints/{blueprint_id}/style-recipe` | Pick the closest named style from the measured blueprint, with reasons, measured params and alternates |
+
+Previews run in the worker job `render_style_preview`, which dispatches to a
+per-style engine module (`style_<id>.py`) or the Graphite adapter. All engines
+read their templates and assets from `style-kit/` (never from `~/.claude` or
+`~/.gym-edits`). Papercut, Skylight, Graphite, Eclipse, Lightbox, Amethyst and
+HyperFrames use the shared HyperFrames renderer (version `0.10.46` by default);
+Cortex, Gym Edits and Vlog Edits render with FFmpeg and OpenCV/PIL. The worker
+needs Node.js with `npx` and Chromium for the HyperFrames styles and FFmpeg for
+all styles. Optional settings: `HYPERFRAMES_BINARY` (use a local CLI instead of
+`npx`), `HYPERFRAMES_VERSION`, `HYPERFRAMES_BROWSER_PATH`,
+`HYPERFRAMES_LIBRARY_PATH` and `HYPERFRAMES_FONTCONFIG_FILE`. If they are unset,
+the renderer checks common local paths such as `/tmp/chromium`,
+`/tmp/hf-chrome/libs/lib` and `/tmp/fonts/fonts.conf`. A failure shows a clear
+error in the style menu.
+
+The preview engines are a v1: no ML person matte (they use CSS masks or
+full-frame flashes), landscape and square clips letterbox the vertical kit
+layouts (HyperFrames is responsive), and Cortex, Eclipse and Lightbox use
+simplified card scenes. Song beat detection needs FFmpeg; the song migration
+is `20261217000010_phase9_style_songs.sql`.
+
+### Talking-head cleanup (Phase 9)
+
+| Method | Path | Description |
+| --- | --- | --- |
+| POST | `/api/v1/footage/{id}/cleanup/plan` | Build a deterministic cleanup plan from transcript word timestamps (pauses over 0.35 s, fillers, repeated starts, leading/trailing silence) with default audio fixes |
+| POST | `/api/v1/footage/{id}/cleanup` | Apply only the user-approved cuts and audio fixes; queues `cleanup_footage`, creates a new `(clean)` child clip and ingests it |
+
+The Footage preview dialog shows the plan with a checkbox for each cut and
+toggles for noise reduction, low-rumble high-pass and loudness normalization
+(-14 LUFS). The cleaned output keeps its own proxy, thumbnail, transcript and
+search index. The original footage is not changed.
+
+The timeline accepts `schema_version 1.1`, which adds a required `style` block
+(`id`, `family`, optional `engine`, `params`). `schema_version 1.0` timelines
+stay valid. The style menu is on the Content page. Select any of the 10 styles,
+choose a ready video, click **Preview on my video**, and the menu shows the
+render progress, then the real 4 s preview with playback controls. For Gym Edits
+and Vlog Edits, add a song you own first (the menu shows the filename, BPM, beat
+count and duration), and optionally set the big word or title and place name.
+The References page shows a **Named style recipe** card for an analyzed
+blueprint; **Open in style menu** goes to `/content?style=<id>` and preselects
+that style. Deleting a footage clip also removes its stored style previews.
+Full-length renders from the style engines, the full beat editor and a
+full-length reference render with measured params are not built yet.
+
 The dashboard serves footage, reference and render thumbnails and previews through
 authenticated Next.js routes: `GET /api/footage/{id}/thumbnail`,
 `GET /api/footage/{id}/proxy`, `GET /api/references/{id}/thumbnail`,
 `GET /api/references/{id}/proxy`, `GET /api/renders/{id}/video`,
-`GET /api/renders/{id}/thumbnail` and `GET /api/brand-assets/{id}`.
+`GET /api/renders/{id}/thumbnail`, `GET /api/brand-assets/{id}` and
+`GET /api/style-previews/{previewId}/video`.
 Research thumbnails and avatars load from public YouTube image URLs.
 
 ## Checks
@@ -311,11 +388,19 @@ TEST_DATABASE_URL="postgresql://postgres:<password>@<host>:5432/postgres" \
   .venv/bin/python -m pytest -q
 ```
 
-Last results in this workspace: backend 58 passed; frontend typecheck, lint and
-production build passed; live API + worker pipeline and browser E2E passed against
-the hosted Supabase project (including real Gemini clip suggestions and vision
-reference analysis, FFmpeg clip extraction, blueprint versioning and rename,
-Phase 5 footage matching with real embeddings and FFmpeg preview/final renders,
+Last results in this workspace: backend 134 passed and 6 skipped (140 tests
+collected; skipped tests need live-render flags or external services); frontend
+typecheck, lint and production build passed; live API + worker pipeline and
+browser E2E passed against the hosted Supabase project (including real Gemini
+clip suggestions and vision reference analysis, FFmpeg clip extraction,
+blueprint versioning and rename, Phase 9 talking-head cleanup plan review and
+cleaned-clip render, real 4 s live previews for all 10 styles through the live
+API + worker (540x960, 4.0 s each, video + audio), song upload + beat detection
+(120 BPM, 24 beats) and Gym Edits / Vlog Edits previews, browser check of the
+style menu (all 10 cards built, Gym Edits song gate, song upload from the UI,
+Gym Edits and Papercut live previews with no console errors), and the blueprint
+Named style recipe card with `/content?style=gym-edits` preselection), Phase 5
+footage matching with real embeddings and FFmpeg preview/final renders,
 Phase 6 research/saved flows against a local YouTube-API-compatible mock
 server, Phase 7 Brand Kit uploads, studio edits and branded renders with
 burned captions, logo/watermark overlays, fade transitions and intro/outro, and
@@ -345,6 +430,8 @@ Details are in [docs/PHASE-8.md](docs/PHASE-8.md#verification).
 - [docs/PHASE-8.md](docs/PHASE-8.md) - Phase 8 Insights and automation scope,
   YouTube OAuth publishing, performance tracking, comments, insights
   aggregation, API, configuration, verification results and limits.
+- [docs/SPIKE-HYPERFRAMES.md](docs/SPIKE-HYPERFRAMES.md) - HyperFrames spike on
+  this VM: setup, render results, limits and Phase 9 renderer decisions.
 
 ## Phase roadmap
 
@@ -357,7 +444,7 @@ Details are in [docs/PHASE-8.md](docs/PHASE-8.md#verification).
 | 5 | Recreation engine: footage matching, timeline generation, FFmpeg rendering, preview (Brand Kit styling moves to Phase 7) | Complete (hosted + local verification, including real embeddings, FFmpeg renders and browser E2E) |
 | 6 | Research: YouTube, creator tracking, outliers, saved references, recreate flow | Complete (hosted + local verification with a local YouTube API-compatible mock; real YouTube needs `YOUTUBE_API_KEY`) |
 | 7 | Production Studio and Brand Kit: timeline edits, captions, transitions, brand overlays, export | Complete (hosted + local verification, including real storage uploads, studio edits, FFmpeg branded renders and browser E2E) |
-| 8 | Insights and automation: performance tracking, publishing, comments | Complete (hosted + local verification with a local YouTube-compatible server; real YouTube needs `YOUTUBE_API_KEY` and OAuth consent) |
+| 8 | Insights and automation: performance tracking, publishing, comments | Complete (hosted + local verification; real YouTube connect, upload, performance sync, comments and reply verified on the owner's channel) |
 
 ## Current verification limits
 
@@ -404,10 +491,10 @@ Phase 6 is verified with the same hosted project and a local worker: creator
 sync, outlier scoring, video URL import, saved items, external YouTube
 references and the saved-blueprint to content draft flow ran end to end, and the
 Research/Saved browser E2E passed 14 steps with zero console or request errors.
-No `YOUTUBE_API_KEY` exists in this workspace, so the YouTube Data API client
-was verified against a local server that implements the same endpoints, header
-auth and payloads; add `YOUTUBE_API_KEY` to `backend/.env` (or Freebuff
-secrets) and restart the API and worker for real YouTube channels. Instagram
+The YouTube Data API client was verified against a local server that implements
+the same endpoints, header auth and payloads. `YOUTUBE_API_KEY` is now set in
+`backend/.env` (from Freebuff secrets) and a live `videos.list` probe returned
+HTTP 200; the full creator research flow has not been re-run live. Instagram
 and TikTok discovery stay unsupported, and research videos are link-only
 because YouTube does not provide downloads. See
 [docs/PHASE-6.md](docs/PHASE-6.md#limits) for details.
@@ -431,9 +518,12 @@ a 1.9K-view breakdown across 3 snapshots, comments sync stored 2 comments with
 one reply posted and one ignored, and a newer snapshot replaced the older one
 in insights. The Insights browser E2E saved a manual snapshot (totals updated to
 1.8K views, 4 snapshots), clicked Publish now (worker uploaded a second video)
-and found no horizontal overflow at 1280 px or 390 px with 0 console errors. No
-`YOUTUBE_API_KEY` exists and the Google OAuth client has no YouTube consent yet,
-so publishing, statistics and comments ran against a local
-YouTube-API-compatible server. Instagram and TikTok publishing return 501;
-manual snapshots cover them. See [docs/PHASE-8.md](docs/PHASE-8.md#limits) for
-details.
+and found no horizontal overflow at 1280 px or 390 px with 0 console errors.
+The real YouTube flow was then verified on 2026-12-16 with `YOUTUBE_API_KEY` and
+the owner's connected channel `UClT_78n4vzHS_foTnAWMMYA`: the worker uploaded a
+temporary unlisted video, performance sync stored `source=youtube` snapshots,
+comments sync stored 2 real test comments, one reply was posted and verified,
+and one comment was marked ignored. Cleanup deleted the test video, comments,
+storage object and rows; owner data stayed intact. Instagram and TikTok
+publishing return 501; manual snapshots cover them. See
+[docs/PHASE-8.md](docs/PHASE-8.md#limits) for details.

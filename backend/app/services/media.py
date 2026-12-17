@@ -319,6 +319,137 @@ def extract_clip(
         )
 
 
+def clean_and_cut_video(
+    video: Path,
+    output: Path,
+    *,
+    cuts: list[dict[str, Any]],
+    denoise: bool = True,
+    high_pass: bool = True,
+    normalize: bool = True,
+    noise_reduction_db: int = 12,
+    high_pass_hz: int = 80,
+    target_lufs: float = -14.0,
+    true_peak_db: float = -1.5,
+    duration_seconds: float | None = None,
+    has_audio: bool | None = None,
+    ffmpeg_binary: str = "ffmpeg",
+    ffprobe_binary: str = "ffprobe",
+    crf: int = 20,
+    preset: str = "veryfast",
+) -> None:
+    """Remove cut ranges and fix the audio in one FFmpeg pass.
+
+    Every kept range is trimmed and audio-filtered, then all ranges are joined
+    with the concat filter. This keeps A/V sync without intermediate files.
+    """
+    probe: dict[str, Any] | None = None
+    if duration_seconds is None or has_audio is None:
+        probe = probe_video(video, ffprobe_binary=ffprobe_binary)
+        if duration_seconds is None:
+            duration_seconds = float(probe["duration_seconds"])
+        if has_audio is None:
+            has_audio = bool(probe["has_audio"])
+    duration = max(0.0, float(duration_seconds or 0.0))
+    if duration <= 0:
+        raise MediaError("The video has no duration.")
+    audio_present = bool(has_audio)
+
+    ordered: list[tuple[float, float]] = []
+    for cut in sorted(cuts, key=lambda item: float(item["start_seconds"])):
+        start = max(0.0, min(float(cut["start_seconds"]), duration))
+        end = max(0.0, min(float(cut["end_seconds"]), duration))
+        if end - start < 0.01:
+            continue
+        if ordered and start <= ordered[-1][1] + 0.001:
+            ordered[-1] = (ordered[-1][0], max(ordered[-1][1], end))
+        else:
+            ordered.append((start, end))
+
+    keep_ranges: list[tuple[float, float]] = []
+    cursor = 0.0
+    for start, end in ordered:
+        if start - cursor >= 0.05:
+            keep_ranges.append((cursor, start))
+        cursor = max(cursor, end)
+    if duration - cursor >= 0.05:
+        keep_ranges.append((cursor, duration))
+    if not keep_ranges:
+        raise MediaError("These cuts remove the whole video.")
+    if sum(end - start for start, end in keep_ranges) < 0.1:
+        raise MediaError("Too little video remains after the cuts.")
+
+    filters: list[str] = []
+    inputs: list[str] = []
+    for index, (start, end) in enumerate(keep_ranges):
+        filters.append(
+            f"[0:v:0]trim=start={start:.3f}:end={end:.3f},"
+            f"setpts=PTS-STARTPTS[v{index}]"
+        )
+        if audio_present:
+            chain = [
+                f"atrim=start={start:.3f}:end={end:.3f}",
+                "asetpts=PTS-STARTPTS",
+            ]
+            if high_pass:
+                chain.append(f"highpass=f={int(high_pass_hz)}")
+            if denoise:
+                chain.append(f"afftdn=nr={int(noise_reduction_db)}:nf=-40")
+            filters.append(f"[0:a:0]{','.join(chain)}[a{index}]")
+            inputs.append(f"[v{index}][a{index}]")
+        else:
+            inputs.append(f"[v{index}]")
+
+    labels = "".join(inputs)
+    if audio_present:
+        filters.append(f"{labels}concat=n={len(keep_ranges)}:v=1:a=1[vc][ac]")
+        audio_label = "[ac]"
+        if normalize:
+            filters.append(
+                f"[ac]loudnorm=I={float(target_lufs):.1f}:"
+                f"TP={float(true_peak_db):.1f}:LRA=11[acn]"
+            )
+            audio_label = "[acn]"
+        audio_args = ["-map", audio_label, "-c:a", "aac", "-b:a", "160k"]
+    else:
+        filters.append(f"{labels}concat=n={len(keep_ranges)}:v=1:a=0[vc]")
+        audio_args = ["-an"]
+
+    output.parent.mkdir(parents=True, exist_ok=True)
+    result = _run(
+        [
+            ffmpeg_binary,
+            "-y",
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-i",
+            str(video),
+            "-filter_complex",
+            ";".join(filters),
+            "-map",
+            "[vc]",
+            *audio_args,
+            "-c:v",
+            "libx264",
+            "-preset",
+            preset,
+            "-crf",
+            str(crf),
+            "-pix_fmt",
+            "yuv420p",
+            "-movflags",
+            "+faststart",
+            str(output),
+        ],
+        timeout=1800,
+    )
+    if result.returncode != 0 or not output.exists() or output.stat().st_size == 0:
+        raise MediaError(
+            f"Could not clean the video: {(result.stderr or '').strip()[-240:]}"
+        )
+
+
 ASS_ALIGNMENT = {
     "bottom_left": 1,
     "bottom": 2,

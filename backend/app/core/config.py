@@ -108,6 +108,16 @@ class Settings(BaseSettings):
     brand_video_max_bytes: int = Field(default=200 * 1024 * 1024, ge=1024)
     brand_intro_max_seconds: float = Field(default=15.0, ge=1.0, le=60.0)
     brand_fonts_dir: str | None = None
+    # Style kit folder (named style zips, reference clips and docs).
+    style_kit_dir: str | None = None
+    # User songs for music-only styles (Gym Edits, Vlog Edits).
+    style_song_max_bytes: int = Field(default=60 * 1024 * 1024, ge=1024)
+    # HyperFrames renderer for named styles (Graphite preview and full edit).
+    hyperframes_version: str = "0.10.46"
+    hyperframes_binary: str | None = None
+    hyperframes_browser_path: str | None = None
+    hyperframes_library_path: str | None = None
+    hyperframes_fontconfig_file: str | None = None
 
     # Insights and automation (Phase 8): YouTube publishing, metrics and comments.
     # Base URLs are configurable so tests and local verification can use a
@@ -132,6 +142,11 @@ class Settings(BaseSettings):
         "supabase_secret_key",
         "models_cache_dir",
         "brand_fonts_dir",
+        "style_kit_dir",
+        "hyperframes_binary",
+        "hyperframes_browser_path",
+        "hyperframes_library_path",
+        "hyperframes_fontconfig_file",
         "gemini_api_key",
         "youtube_api_key",
         "google_oauth_client_id",

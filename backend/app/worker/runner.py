@@ -176,6 +176,20 @@ async def _record_failure(
             logger.exception(
                 "could not mark publication failed", extra={"job_id": str(job_id)}
             )
+    elif kind == "render_style_preview" and payload.get("preview_id"):
+        from app.db.repositories import style_previews as style_previews_repo
+
+        try:
+            async with ctx.pool.connection() as conn:
+                await style_previews_repo.update_preview_fields(
+                    conn,
+                    UUID(str(payload["preview_id"])),
+                    {"status": "failed", "error": message[:1000]},
+                )
+        except Exception:  # noqa: BLE001
+            logger.exception(
+                "could not mark style preview failed", extra={"job_id": str(job_id)}
+            )
     elif kind == "sync_creator" and payload.get("creator_id"):
         from app.db.repositories import research as research_repo
 
@@ -188,7 +202,7 @@ async def _record_failure(
                 )
         except Exception:  # noqa: BLE001
             logger.exception("could not mark creator sync failed", extra={"job_id": str(job_id)})
-    elif kind == "ingest_footage" and footage_id_raw:
+    elif kind in ("ingest_footage", "cleanup_footage") and footage_id_raw:
         async with ctx.pool.connection() as conn:
             await footage_repo.update_asset_fields_any_user(
                 conn,

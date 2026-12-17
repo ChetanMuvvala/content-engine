@@ -15,6 +15,7 @@ from app.api.routes import (
     references,
     research,
     saved,
+    styles,
 )
 
 
@@ -33,4 +34,5 @@ def build_api_router() -> APIRouter:
     router.include_router(brand.router)
     router.include_router(integrations.router)
     router.include_router(insights.router)
+    router.include_router(styles.router)
     return router

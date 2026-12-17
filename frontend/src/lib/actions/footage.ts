@@ -5,6 +5,9 @@ import { z } from "zod";
 import type { ActionResult } from "@/lib/action-types";
 import { BackendError, backendFetch } from "@/lib/api/server";
 import type {
+  CleanupApplyInput,
+  CleanupApplyResponse,
+  CleanupPlan,
   CompleteUploadResponse,
   DriveFolderAddResponse,
   DriveFolderBrowseResponse,
@@ -37,6 +40,28 @@ const updateSchema = z.object({
   description: z.string().trim().max(4000).nullable().optional(),
   category: z.string().trim().max(60).nullable().optional(),
   tags: z.array(z.string().trim().max(50)).max(30).nullable().optional(),
+});
+
+const cleanupAudioSchema = z.object({
+  denoise: z.boolean(),
+  high_pass: z.boolean(),
+  normalize: z.boolean(),
+  noise_reduction_db: z.number().int().min(0).max(30),
+  high_pass_hz: z.number().int().min(20).max(200),
+  target_lufs: z.number().min(-24).max(-10),
+  true_peak_db: z.number().min(-9).max(-0.5),
+});
+
+const cleanupApplySchema = z.object({
+  cuts: z
+    .array(
+      z.object({
+        start_seconds: z.number().min(0),
+        end_seconds: z.number().positive(),
+      }),
+    )
+    .max(200),
+  audio: cleanupAudioSchema,
 });
 
 const driveFolderSchema = z.object({
@@ -244,6 +269,54 @@ export async function getFootageDetails(footageId: string): Promise<
       }),
     ]);
     return { ok: true, data: { asset, scenes: scenes.items, transcript } };
+  } catch (error) {
+    return { ok: false, error: toErrorMessage(error) };
+  }
+}
+
+export async function getCleanupPlan(
+  footageId: string,
+): Promise<ActionResult<CleanupPlan>> {
+  const parsedId = idSchema.safeParse(footageId);
+  if (!parsedId.success) {
+    return { ok: false, error: firstIssue(parsedId.error), code: "validation_error" };
+  }
+  const token = await actionToken();
+  if (!token) return unauthenticated;
+
+  try {
+    const data = await backendFetch<CleanupPlan>(
+      `/api/v1/footage/${parsedId.data}/cleanup/plan`,
+      { method: "POST", token },
+    );
+    return { ok: true, data };
+  } catch (error) {
+    return { ok: false, error: toErrorMessage(error) };
+  }
+}
+
+export async function applyCleanup(
+  footageId: string,
+  input: CleanupApplyInput,
+): Promise<ActionResult<CleanupApplyResponse>> {
+  const parsedId = idSchema.safeParse(footageId);
+  if (!parsedId.success) {
+    return { ok: false, error: firstIssue(parsedId.error), code: "validation_error" };
+  }
+  const parsed = cleanupApplySchema.safeParse(input);
+  if (!parsed.success) {
+    return { ok: false, error: firstIssue(parsed.error), code: "validation_error" };
+  }
+  const token = await actionToken();
+  if (!token) return unauthenticated;
+
+  try {
+    const data = await backendFetch<CleanupApplyResponse>(
+      `/api/v1/footage/${parsedId.data}/cleanup`,
+      { method: "POST", token, body: parsed.data },
+    );
+    revalidateFootage();
+    return { ok: true, data };
   } catch (error) {
     return { ok: false, error: toErrorMessage(error) };
   }

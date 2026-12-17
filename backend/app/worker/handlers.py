@@ -25,12 +25,15 @@ from app.db.repositories import jobs as jobs_repo
 from app.db.repositories import recreation as recreation_repo
 from app.db.repositories import references as references_repo
 from app.db.repositories import research as research_repo
+from app.db.repositories import style_previews as style_previews_repo
+from app.db.repositories import style_songs as style_songs_repo
 from app.schemas.recreation import ContentMatches, MatchCandidate, MatchSegment
 from app.schemas.references import BlueprintDocument
 from app.services import audio_analysis, frame_analysis
 from app.services import brand as brand_service
 from app.services import clips as clips_service
-from app.services import gemini, google_drive, media, transcription
+from app.services import gemini, google_drive, graphite, media, style_engines, style_kit, transcription
+from app.services import styles as styles_service
 from app.services import insights as insights_service
 from app.services import recreation as recreation_service
 from app.services import references as references_service
@@ -427,9 +430,16 @@ async def handle_analyze_footage(ctx: WorkerContext, job: dict[str, Any]) -> dic
     except gemini.GeminiError as exc:
         raise RuntimeError(str(exc)) from exc
     await _progress(ctx, job["id"], 80)
-    fields: dict[str, Any] = {"category": analysis.category, "tags": analysis.tags}
+    is_cleaned = bool((asset.get("metadata") or {}).get("cleanup_source_footage_id"))
+    tags = list(analysis.tags)
+    if is_cleaned and "cleaned" not in {tag.lower() for tag in tags}:
+        tags.insert(0, "cleaned")
+    fields: dict[str, Any] = {"category": analysis.category, "tags": tags[:30]}
     if analysis.title:
-        fields["title"] = analysis.title[:300]
+        title = analysis.title[:300]
+        if is_cleaned and not title.lower().endswith("(clean)"):
+            title = f"{title[:290]} (clean)"
+        fields["title"] = title
     if analysis.description:
         fields["description"] = analysis.description[:4000]
     async with ctx.pool.connection() as conn:
@@ -809,6 +819,250 @@ async def handle_extract_clip(ctx: WorkerContext, job: dict[str, Any]) -> dict[s
         "duration_seconds": probe["duration_seconds"],
         "size_bytes": size_bytes,
         "enqueued": {"ingest_footage": str(ingest_job["id"])},
+    }
+
+
+async def handle_cleanup_footage(ctx: WorkerContext, job: dict[str, Any]) -> dict[str, Any]:
+    """Apply approved cuts and audio fixes, then save a new cleaned clip asset."""
+    settings = ctx.settings
+    payload = job.get("payload") or {}
+    output_id = _footage_id(job)
+    raw_source_id = payload.get("source_footage_id")
+    if not raw_source_id:
+        raise PermanentJobError("Job payload is missing source_footage_id.")
+    try:
+        source_id = UUID(str(raw_source_id))
+    except ValueError as exc:
+        raise PermanentJobError("Job payload has an invalid source_footage_id.") from exc
+    if ctx.storage is None:
+        raise PermanentJobError("Object storage is not configured on the worker host.")
+    user_id: UUID = job["user_id"]
+    async with ctx.pool.connection() as conn:
+        output = await footage_repo.get_asset(conn, user_id, output_id)
+        if output is None:
+            raise PermanentJobError("Footage asset not found.")
+        source = await footage_repo.get_asset(conn, user_id, source_id)
+        if source is None:
+            raise PermanentJobError("The source video was not found.")
+        if source["duration_seconds"] is None:
+            raise PermanentJobError("The source video has no duration.")
+        source_meta = dict(source.get("metadata") or {})
+        project_id: UUID = output["project_id"]
+
+    cuts = payload.get("cuts") or []
+    audio = payload.get("audio") or {}
+    if not isinstance(cuts, list):
+        raise PermanentJobError("Job payload has invalid cuts.")
+    if not isinstance(audio, dict):
+        raise PermanentJobError("Job payload has invalid audio settings.")
+
+    await _progress(ctx, job["id"], 5)
+    project_id_str = str(project_id)
+    storage_key = f"projects/{project_id_str}/cleanup/{output_id}.mp4"
+    with tempfile.TemporaryDirectory(prefix="ce_cleanup_") as tmp:
+        tmpdir = Path(tmp)
+        source_media = tmpdir / "source"
+        await _download_original(ctx, source, source_media)
+        await _progress(ctx, job["id"], 30)
+        cleaned = tmpdir / "cleaned.mp4"
+        try:
+            await asyncio.to_thread(
+                media.clean_and_cut_video,
+                source_media,
+                cleaned,
+                cuts=cuts,
+                denoise=bool(audio.get("denoise", True)),
+                high_pass=bool(audio.get("high_pass", True)),
+                normalize=bool(audio.get("normalize", True)),
+                noise_reduction_db=int(audio.get("noise_reduction_db", 12)),
+                high_pass_hz=int(audio.get("high_pass_hz", 80)),
+                target_lufs=float(audio.get("target_lufs", -14.0)),
+                true_peak_db=float(audio.get("true_peak_db", -1.5)),
+                duration_seconds=float(source["duration_seconds"]),
+                has_audio=bool(source_meta.get("has_audio", True)),
+                ffmpeg_binary=settings.ffmpeg_binary,
+                ffprobe_binary=settings.ffprobe_binary,
+            )
+            probe = await asyncio.to_thread(
+                media.probe_video, cleaned, ffprobe_binary=settings.ffprobe_binary
+            )
+        except media.MediaError as exc:
+            raise PermanentJobError(str(exc)) from exc
+        await _progress(ctx, job["id"], 65)
+        size_bytes = cleaned.stat().st_size
+        await ctx.storage.upload_bytes(storage_key, cleaned.read_bytes(), "video/mp4")
+    await _progress(ctx, job["id"], 80)
+
+    async with ctx.pool.connection() as conn:
+        await footage_repo.update_asset_fields_any_user(
+            conn,
+            output_id,
+            {
+                "status": "pending",
+                "processing_error": None,
+                "original_storage_key": storage_key,
+                "size_bytes": size_bytes,
+                "duration_seconds": probe["duration_seconds"],
+                "width": probe["width"],
+                "height": probe["height"],
+                "fps": probe["fps"],
+                "orientation": probe["orientation"],
+                "mime_type": probe["mime_type"] or "video/mp4",
+            },
+        )
+        ingest_job, _ = await jobs_repo.create_job(
+            conn,
+            user_id=user_id,
+            project_id=project_id,
+            kind="ingest_footage",
+            payload={"footage_id": str(output_id)},
+            entity_type="footage",
+            entity_id=output_id,
+            dedupe_key=f"footage:{output_id}:ingest",
+        )
+    await _progress(ctx, job["id"], 95)
+    return {
+        "footage_id": str(output_id),
+        "source_footage_id": str(source_id),
+        "duration_seconds": probe["duration_seconds"],
+        "size_bytes": size_bytes,
+        "enqueued": {"ingest_footage": str(ingest_job["id"])},
+    }
+
+
+async def handle_render_style_preview(ctx: WorkerContext, job: dict[str, Any]) -> dict[str, Any]:
+    """Render a short live preview of a chosen footage asset in a named style."""
+    settings = ctx.settings
+    payload = job.get("payload") or {}
+    raw_preview_id = payload.get("preview_id")
+    if not raw_preview_id:
+        raise PermanentJobError("Job payload is missing preview_id.")
+    try:
+        preview_id = UUID(str(raw_preview_id))
+    except ValueError as exc:
+        raise PermanentJobError("Job payload has an invalid preview_id.") from exc
+    if ctx.storage is None:
+        raise PermanentJobError("Object storage is not configured on the worker host.")
+    user_id: UUID = job["user_id"]
+
+    async with ctx.pool.connection() as conn:
+        preview = await style_previews_repo.get_preview(conn, user_id, preview_id)
+        if preview is None:
+            raise PermanentJobError("Style preview not found.")
+        source = await footage_repo.get_asset(conn, user_id, preview["footage_id"])
+        if source is None:
+            raise PermanentJobError("The footage for this style preview was not found.")
+        if source["status"] != "ready":
+            raise PermanentJobError("Wait until the video is ready before previewing a style.")
+        segments = await footage_repo.list_segments(conn, user_id, preview["footage_id"])
+        song = None
+        raw_song_id = payload.get("song_id")
+        if raw_song_id:
+            try:
+                song = await style_songs_repo.get_song(conn, user_id, UUID(str(raw_song_id)))
+            except ValueError:
+                song = None
+
+    style_id = preview["style_id"]
+    if not style_engines.engine_available(style_id):
+        raise PermanentJobError("This style preview engine is not implemented yet.")
+    style = styles_service.get_style(style_id)
+    if style.family.value == "tof":
+        if song is None or song.get("status") != "ready" or not song.get("beats"):
+            raise PermanentJobError(
+                "This style needs a ready song. Upload a song and try again."
+            )
+
+    words: list[dict] = []
+    for segment in segments:
+        segment_words = segment.get("words") or []
+        if isinstance(segment_words, list):
+            words.extend(word for word in segment_words if isinstance(word, dict))
+
+    duration = min(float(style_kit.PREVIEW_SECONDS), float(source.get("duration_seconds") or 0.0))
+    if duration < 1.0:
+        raise PermanentJobError(
+            "This clip is too short for a style preview. Use a clip over 1 second."
+        )
+    width, height = style_kit.preview_canvas(source.get("width"), source.get("height"))
+    try:
+        style_engines.build_plan(style_id, words, duration, clip_start=0.0)
+    except style_kit.StylePlanError as exc:
+        raise PermanentJobError(str(exc)) from exc
+
+    async def mark(progress: int, **fields: Any) -> None:
+        await _progress(ctx, job["id"], progress)
+        async with ctx.pool.connection() as conn:
+            await style_previews_repo.update_preview_fields(
+                conn, preview_id, {"progress": progress, **fields}
+            )
+
+    await mark(10, status="processing", error=None)
+    source_meta = dict(source.get("metadata") or {})
+    storage_key = preview.get("storage_key") or (
+        f"projects/{source['project_id']}/style-previews/"
+        f"{source['id']}/{preview['style_id']}.mp4"
+    )
+
+    with tempfile.TemporaryDirectory(prefix="ce_style_preview_") as tmp:
+        tmpdir = Path(tmp)
+        source_media = tmpdir / "source"
+        await _download_original(ctx, source, source_media)
+        await mark(20)
+        music_path: Path | None = None
+        song_meta: dict[str, Any] | None = None
+        if song is not None and song.get("storage_key"):
+            suffix = Path(song.get("filename") or "song").suffix.lower() or ".mp3"
+            music_path = tmpdir / f"song{suffix}"
+            await ctx.storage.download_to_file(song["storage_key"], music_path)
+            song_meta = {
+                "duration_seconds": song.get("duration_seconds"),
+                "bpm": song.get("bpm"),
+                "beats": list(song.get("beats") or []),
+                "downbeats": list(song.get("downbeats") or []),
+            }
+        output = tmpdir / "preview.mp4"
+        try:
+            result = await asyncio.to_thread(
+                style_engines.render_clip,
+                style_id,
+                source_media,
+                output,
+                words=words,
+                duration=duration,
+                start_seconds=0.0,
+                width=width,
+                height=height,
+                has_audio=bool(source_meta.get("has_audio", True)),
+                settings=settings,
+                music_path=music_path,
+                song_meta=song_meta,
+                options=dict(payload.get("options") or {}),
+            )
+        except style_kit.StyleRenderError as exc:
+            raise PermanentJobError(str(exc)) from exc
+        await mark(90)
+        await ctx.storage.upload_bytes(
+            storage_key, output.read_bytes(), "video/mp4"
+        )
+    await mark(
+        100,
+        status="ready",
+        storage_key=storage_key,
+        duration_seconds=result["duration_seconds"],
+        width=result["width"],
+        height=result["height"],
+        plan=result["plan"],
+        error=None,
+    )
+    return {
+        "preview_id": str(preview_id),
+        "footage_id": str(source["id"]),
+        "style_id": preview["style_id"],
+        "duration_seconds": result["duration_seconds"],
+        "width": result["width"],
+        "height": result["height"],
+        "size_bytes": result["size_bytes"],
     }
 
 
@@ -2151,6 +2405,8 @@ HANDLERS = {
     "sync_drive_folder": handle_sync_drive_folder,
     "suggest_clips": handle_suggest_clips,
     "extract_clip": handle_extract_clip,
+    "cleanup_footage": handle_cleanup_footage,
+    "render_style_preview": handle_render_style_preview,
     "analyze_reference": handle_analyze_reference,
     "match_footage": handle_match_footage,
     "render_video": handle_render_video,

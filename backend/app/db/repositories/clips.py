@@ -169,19 +169,22 @@ async def create_clip_asset(
     transcript_text: str | None,
     tags: list[str],
     metadata: dict[str, Any],
+    asset_id: UUID | None = None,
+    status: str = "pending",
 ) -> dict[str, Any]:
     async with conn.cursor() as cur:
         await cur.execute(
             f"""
             insert into public.footage_assets
-              (user_id, project_id, parent_footage_id, source_type, filename, title, description,
+              (id, user_id, project_id, parent_footage_id, source_type, filename, title, description,
                mime_type, size_bytes, storage_location, original_storage_key, status, tags,
                transcript_text, metadata)
-            values (%s, %s, %s, 'clip', %s, %s, %s, 'video/mp4', %s, 'supabase', %s, 'pending',
-                    %s, %s, %s)
+            values (coalesce(%s::uuid, gen_random_uuid()), %s, %s, %s, 'clip', %s, %s, %s,
+                    'video/mp4', %s, 'supabase', %s, %s, %s, %s, %s)
             returning {FOOTAGE_COLUMNS}
             """,
             (
+                asset_id,
                 user_id,
                 project_id,
                 parent_footage_id,
@@ -190,6 +193,7 @@ async def create_clip_asset(
                 description,
                 size_bytes,
                 original_storage_key,
+                status,
                 tags,
                 transcript_text,
                 Jsonb(metadata),

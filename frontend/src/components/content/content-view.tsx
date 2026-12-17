@@ -45,6 +45,7 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
+import { StyleMenu } from "@/components/content/style-menu";
 import {
   createContent,
   deleteContent,
@@ -62,11 +63,13 @@ import type {
   ContentMatches,
   ContentStatus,
   FeaturesHealth,
+  FootageAsset,
   JobBrief,
   MatchSegment,
   ReferenceVideo,
   Render,
   RenderStatus,
+  StyleSummary,
   TimelineDocument,
 } from "@/lib/api/types";
 import { cn } from "@/lib/utils";
@@ -118,6 +121,10 @@ interface ContentViewProps {
   features: FeaturesHealth | null;
   brandKits: BrandKit[];
   initialError: string | null;
+  styles: StyleSummary[];
+  stylesError: string | null;
+  footage: FootageAsset[];
+  initialStyleId?: string | null;
 }
 
 interface ClipDraft {
@@ -325,6 +332,10 @@ export function ContentView({
   features,
   brandKits,
   initialError,
+  styles,
+  stylesError,
+  footage,
+  initialStyleId = null,
 }: ContentViewProps) {
   const router = useRouter();
   const [items, setItems] = useState<ContentItem[]>(initialItems);
@@ -780,14 +791,30 @@ export function ContentView({
           <div className="min-w-0">
             <h1 className="text-2xl font-semibold tracking-tight text-zinc-50">Content</h1>
             <p className="mt-1 max-w-2xl text-sm leading-relaxed text-muted-foreground">
-              Turn an analyzed reference into a short-form edit with your own
-              footage. The worker matches clips to each blueprint shot, builds a
-              timeline and renders it with FFmpeg.
+              Choose a style for a video, or build an edit from an analyzed
+              reference below. The reference studio matches clips to each
+              blueprint shot, builds a timeline and renders it with FFmpeg.
             </p>
             <p className="mt-1 text-xs text-muted-foreground/80">
               Project · {projectName} · {total} {total === 1 ? "content item" : "content items"}
             </p>
           </div>
+        </div>
+      </div>
+
+      <StyleMenu
+        styles={styles}
+        stylesError={stylesError}
+        footage={footage}
+        initialStyleId={initialStyleId}
+      />
+
+      <div className="flex flex-wrap items-end justify-between gap-2 pt-1">
+        <div>
+          <h2 className="text-sm font-medium text-zinc-100">Reference studio</h2>
+          <p className="mt-0.5 text-xs text-muted-foreground">
+            Turn an analyzed reference into a draft with your own footage.
+          </p>
         </div>
       </div>
 

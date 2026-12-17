@@ -1,0 +1,19 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=__WIDTH__, height=__HEIGHT__" />
+<title>HyperFrames</title>
+<script src="assets/vendor/gsap.min.js"></script>
+<link rel="stylesheet" href="assets/hf.css" />
+</head>
+<body>
+<div id="root" data-composition-id="main" data-start="0" data-duration="__DURATION__" data-width="__WIDTH__" data-height="__HEIGHT__">
+  <video id="talk" class="clip talk" src="assets/talk.mp4" data-start="0" data-duration="__DURATION__" data-track-index="1" muted playsinline></video>
+  <div class="shade"></div>
+  <div id="cards"></div>
+  <div id="caps"></div>
+</div>
+<script type="module" src="assets/hf.js"></script>
+</body>
+</html>

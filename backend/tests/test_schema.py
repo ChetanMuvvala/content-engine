@@ -24,6 +24,8 @@ EXPECTED_TABLES = {
     "renders",
     "saved_items",
     "scene_embeddings",
+    "style_previews",
+    "style_songs",
     "suggested_clips",
     "transcript_segments",
     "user_integrations",

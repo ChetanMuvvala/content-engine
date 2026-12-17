@@ -10,7 +10,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator, model_valida
 from app.schemas.job import Job, JobBrief
 
 # --------------------------------------------------------------------------- #
-# Standard editing timeline (schema_version 1.0)
+# Standard editing timeline (schema_version 1.0 and 1.1)
 # --------------------------------------------------------------------------- #
 
 
@@ -224,6 +224,17 @@ class TimelineBrand(BaseModel):
     applied: list[str] = Field(default_factory=list)
 
 
+class TimelineStyle(BaseModel):
+    """Named style applied to a timeline (schema_version 1.1)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    id: str = Field(min_length=1, max_length=40)
+    family: Literal["talking_head", "tof"]
+    engine: Literal["hyperframes", "python"] | None = None
+    params: dict[str, Any] = Field(default_factory=dict)
+
+
 class TimelineMissingSegment(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -238,7 +249,7 @@ class TimelineMissingSegment(BaseModel):
 class TimelineDocument(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    schema_version: Literal["1.0"] = "1.0"
+    schema_version: Literal["1.0", "1.1"] = "1.0"
     duration_seconds: float = Field(gt=0)
     canvas: TimelineCanvas
     tracks: list[TimelineTrack] = Field(default_factory=list)
@@ -247,8 +258,17 @@ class TimelineDocument(BaseModel):
     overlays: list[TimelineOverlay] = Field(default_factory=list)
     audio: TimelineAudio = Field(default_factory=TimelineAudio)
     brand: TimelineBrand = Field(default_factory=TimelineBrand)
+    style: TimelineStyle | None = None
     missing_segments: list[TimelineMissingSegment] = Field(default_factory=list)
     metadata: dict[str, Any] = Field(default_factory=dict)
+
+    @model_validator(mode="after")
+    def _check_style(self) -> "TimelineDocument":
+        if self.schema_version == "1.1" and self.style is None:
+            raise ValueError("schema_version 1.1 requires a style block.")
+        if self.schema_version == "1.0" and self.style is not None:
+            raise ValueError("A style block requires schema_version 1.1.")
+        return self
 
     @model_validator(mode="after")
     def _check_timeline(self) -> "TimelineDocument":

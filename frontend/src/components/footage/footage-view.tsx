@@ -17,6 +17,7 @@ import {
   Upload,
   X,
 } from "lucide-react";
+import { CleanupPanel } from "@/components/footage/cleanup-panel";
 import { DrivePanel } from "@/components/footage/drive-panel";
 import {
   AlertDialog,
@@ -142,6 +143,8 @@ function jobLabel(kind: string): string {
       return "Finding clips";
     case "extract_clip":
       return "Extracting clip";
+    case "cleanup_footage":
+      return "Cleaning up";
     default:
       return "Working";
   }
@@ -228,7 +231,9 @@ function AssetCard({
     asset.source_type === "google_drive"
       ? "Drive"
       : asset.source_type === "clip"
-        ? "Clip"
+        ? asset.tags.includes("cleaned")
+          ? "Cleaned"
+          : "Clip"
         : null,
   ].filter(Boolean);
   // When a semantic search is active, show the score so the ranking is clear.
@@ -1104,7 +1109,9 @@ export function FootageView({
                       previewDisplay.source_type === "google_drive"
                         ? "Google Drive"
                         : previewDisplay.source_type === "clip"
-                          ? "Clip"
+                          ? previewDisplay.tags.includes("cleaned")
+                            ? "Cleaned clip"
+                            : "Clip"
                           : "Upload"
                     }
                   />
@@ -1116,6 +1123,16 @@ export function FootageView({
                   <p className="text-sm leading-relaxed text-zinc-300">
                     {previewDisplay.description}
                   </p>
+                )}
+
+                {previewDisplay.status === "ready" && (
+                  <CleanupPanel
+                    footageId={previewDisplay.id}
+                    onApplied={() => {
+                      closePreview();
+                      router.refresh();
+                    }}
+                  />
                 )}
 
                 {detailsLoading && (

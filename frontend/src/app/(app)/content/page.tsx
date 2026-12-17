@@ -10,11 +10,15 @@ import type {
   ContentItem,
   ContentListResponse,
   FeaturesHealth,
+  FootageAsset,
+  FootageListResponse,
   ProjectListResponse,
   ReferenceListResponse,
   ReferenceVideo,
   Render,
   RenderListResponse,
+  StyleListResponse,
+  StyleSummary,
 } from "@/lib/api/types";
 import { requireSession } from "@/lib/auth";
 import { ACTIVE_PROJECT_COOKIE } from "@/lib/constants";
@@ -24,7 +28,7 @@ export const metadata = { title: "Content" };
 export default async function ContentPage({
   searchParams,
 }: {
-  searchParams?: Promise<{ id?: string }>;
+  searchParams?: Promise<{ id?: string; style?: string }>;
 }) {
   const session = await requireSession();
   const token = session.accessToken;
@@ -88,6 +92,27 @@ export default async function ContentPage({
     references = [];
   }
 
+  let styles: StyleSummary[] = [];
+  let stylesError: string | null = null;
+  try {
+    const data = await backendFetch<StyleListResponse>("/api/v1/styles", { token });
+    styles = data.items;
+  } catch (error) {
+    stylesError =
+      error instanceof BackendError ? error.message : "Could not load the style menu.";
+  }
+
+  let footage: FootageAsset[] = [];
+  try {
+    const data = await backendFetch<FootageListResponse>(
+      `/api/v1/footage?project_id=${activeProject.id}&status=ready&limit=100`,
+      { token },
+    );
+    footage = data.items.filter((asset) => asset.status === "ready");
+  } catch {
+    footage = [];
+  }
+
   let items: ContentItem[] = [];
   let total = 0;
   let initialError: string | null = null;
@@ -146,6 +171,10 @@ export default async function ContentPage({
       features={features}
       brandKits={brandKits}
       initialError={initialError}
+      styles={styles}
+      stylesError={stylesError}
+      footage={footage}
+      initialStyleId={typeof params?.style === "string" ? params.style : null}
     />
   );
 }

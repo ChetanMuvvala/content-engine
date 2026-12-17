@@ -8,10 +8,9 @@ performance by platform, top content, top editing templates, successful hooks
 and research outliers.
 
 **Status: complete and verified** on 2026-12-16 against the hosted Supabase
-project with a local API, local worker and a local YouTube-compatible server
-that implements the same OAuth, upload, statistics and comment endpoints. Real
-YouTube publishing and API-key syncs still wait for YouTube OAuth consent and
-`YOUTUBE_API_KEY`.
+project with a local API and local worker. The live flow was first verified
+against a local YouTube-compatible server, then against the real YouTube Data
+API v3 with `YOUTUBE_API_KEY` and the owner's connected YouTube channel.
 
 ## What changed
 
@@ -216,6 +215,7 @@ with the normal `backend/.env`.
 | Live API + worker flow (hosted DB, real storage, real worker, local YouTube-compatible server) | Temporary user + project + content item with a real 14,451-byte MP4 render in Supabase Storage. OAuth connect returned the local authorize URL, callback stored encrypted tokens and redirected to `/insights?youtube=connected`; integration showed `connected` with account label. Publish job uploaded the render (`yt-live-1`, 14,451 bytes, title `Phase 8 live upload`, privacy `unlisted`). Performance sync stored 1 snapshot: 1200 views, 96 likes, 12 comments, engagement 0.09. Manual Instagram snapshot (400 views, 40 likes, 4 comments, 2 shares, 4 saves) gave 2 published posts and platform breakdown. Comments sync stored 2 comments; reply posted to the local server and was stored as `replied`; second comment marked `ignored`. A newer stats snapshot (1500 views, 120 likes, 15 comments) replaced the older one in insights: total views 1900, 3 snapshots |
 | Browser E2E (Playwright, local next dev + API + worker + hosted Supabase + local YouTube-compatible server) | Logged in as the temporary user and opened `/insights`: YouTube card showed Connected, summary showed 2 published posts, 1.9K views, 9.7% engagement, 3 snapshots; platform rows YouTube 1.5K and Instagram 400; top content, template and hooks rendered; publishing queue showed the published upload; comments showed the reply and ignored comment. Saved a manual Instagram snapshot (250 views, 25 likes) from the form: toast `Performance snapshot saved.`, totals updated to 1.8K views, 145 likes, 15 comments, 9.1% engagement, 4 snapshots. Clicked Publish now: toast `Publish queued.`, worker uploaded `yt-live-2` (private, 14,451 bytes) to the local server; Refresh showed 2 published posts in the queue. No horizontal overflow at 1280 px or 390 px; 0 console errors |
 | Hosted data cleanup | All 4 Phase 8 test users (including failed-run users), their projects, content, renders, publications, comments and stored objects removed; only the owner's account, project `Test` and its 4 footage rows remain |
+| Real YouTube flow (hosted DB, real worker, real YouTube Data API v3, owner's connected channel `UClT_78n4vzHS_foTnAWMMYA`) | `YOUTUBE_API_KEY` set and API health shows `youtube: configured`; connect URL accepted by Google (302 to sign-in, no `redirect_uri_mismatch` or `invalid_scope`). Worker published a temporary 14,451-byte render as unlisted video `d-0432yvVRU` (`uploadStatus=uploaded`, title and channel verified with `videos.list`). Performance sync stored snapshots with `source=youtube` (0 views / 0 likes / 0 comments at first, then 3 comments after a reply). Comments sync stored 2 real test comments; one reply was posted and verified with `comments.list` (`parentId` matches), the second comment was marked ignored. Cleanup deleted the reply, both comments and the video from YouTube (confirmed gone), removed the storage object and all test rows; owner data left as before (1 content item, 1 render, 4 footage rows, 1 project, 0 publications/performance/comments, both integrations connected) |
 
 Screenshots: [insights.png](screenshots/insights.png),
 [insights-automation.png](screenshots/insights-automation.png),
@@ -232,11 +232,12 @@ Screenshots: [insights.png](screenshots/insights.png),
 - **YouTube metrics only**: automatic snapshots store views, likes and
   comments. Shares and saves stay empty for YouTube snapshots. Manual snapshots
   can store all five metrics.
-- **Real YouTube still pending**: no `YOUTUBE_API_KEY` exists in this workspace
-  and the Google OAuth client has not completed YouTube consent. Live
-  verification used a local YouTube-compatible server. Add the key, enable
-  YouTube Data API v3 and add the YouTube scopes to the OAuth client for real
-  uploads, statistics and comments.
+- **Real YouTube is verified**: uploads, statistics and comments run against
+  YouTube Data API v3 when `YOUTUBE_API_KEY` is set and the YouTube account is
+  connected with the `youtube.upload`, `youtube.force-ssl` and
+  `youtube.readonly` scopes. The daily Google Cloud quota applies. YouTube can
+  keep uploads from unaudited API projects private even when Public or
+  Unlisted is selected.
 - **OAuth app testing mode**: while the Google OAuth app is in Testing mode,
   refresh tokens expire after 7 days unless the app is Internal or published.
   Reconnect YouTube when the token expires.
